@@ -22,8 +22,7 @@ def collect(camera_connected: bool, camera_state: str, plc_connected: bool, runn
     if missed_rejects:
         out.append("CONVEYOR STOPPED WITH PENDING REJECTS: " + ", ".join(missed_rejects[-6:]) +
                    "\nThese crossed the line but were not ejected reliably. Remove the cashews between the line and the valves.")
-    if running and 0 < ai_fps < min_fps:
-        out.append(f"AI FPS {ai_fps:.1f} IS TOO LOW FOR SAFE TRACKING (need {min_fps:.0f})")
+    # Owner, 2026-11-17: no alarm for a low AI fps (the fps is still shown under the picture and in grader.log).
     if free_gb is not None and free_gb < MIN_FREE_GB:
         out.append(f"DISK SPACE LOW ({free_gb:.0f} GB free)")
     return out

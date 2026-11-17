@@ -161,8 +161,7 @@ class AlarmTest(unittest.TestCase):
     def test_each_alarm(self):
         self.assertIn("CAMERA OFFLINE", self.collect(camera_connected=False, camera_state="OFFLINE")[0])
         self.assertIn("PLC NOT CONNECTED", self.collect(plc_connected=False)[0])
-        self.assertIn("AI FPS 6.0 IS TOO LOW", self.collect(ai_fps=6.0)[0])
-        self.assertEqual(self.collect(ai_fps=6.0, running=False), [])
+        self.assertEqual(self.collect(ai_fps=6.0), [])      # no alarm for a low fps (owner, 2026-11-17)
         self.assertIn("DISK SPACE LOW (12 GB free)", self.collect(free_gb=12.0)[0])
         self.assertIn("CONVEYOR STOPPED WITH PENDING REJECTS: R1-000007 (R3)", self.collect(missed_rejects=["R1-000007 (R3)"])[0])
         self.assertEqual(len(self.collect(camera_connected=False, plc_connected=False, free_gb=1.0)), 3)

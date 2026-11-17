@@ -4,6 +4,15 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-11-17 (19): No alarm for low AI fps
+
+Owner: "then dont show alarm on fps". `alarms.collect` no longer adds "AI FPS ... TOO LOW". The fps is still shown under the
+picture (CAM / AI) and in the 30 s LOOP line. Camera, PLC, disk and pending-reject alarms are unchanged.
+Low fps still means fewer votes per cashew and more LOST cashews (about 3.2 % at 24-27 fps against 1.7 % at 60 fps).
+Tested: ast, unit tests. Restart the program.
+
+---
+
 ## 2026-11-17 (18): SAVE PNEUMATICS = one click
 
 Owner: SAVE PNEUMATICS must not ask anything else; one click saves everything.
