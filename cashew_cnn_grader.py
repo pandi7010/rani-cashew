@@ -973,6 +973,7 @@ class ProcessingThread(threading.Thread):
         self._clean_frame = None
         self.frame_time = time.time()
         self.ai_fps, self._ai_count, self._ai_since = 0.0, 0, time.time()   # frames graded per second
+        self.camera_fps_source = lambda: 0.0     # set by the App: returns the camera's frames per second (for the LOOP log line)
         frame_log = shared_state.grading.get("frame_log", {})
         self.cashew_log = CashewLog(app_paths.LOGS_DIR, keep_days=int(frame_log.get("keep_days", 7)),
                                     frames_enabled=bool(frame_log.get("enabled", True))).start()
@@ -1173,7 +1174,8 @@ class ProcessingThread(threading.Thread):
                         self._perf_logged = time.time()
                         self.last_perf = self.perf.report(reset=True)
                         if self.last_perf["frames"]:
-                            log.info("LOOP %s", perf.Stages.text(self.last_perf))
+                            log.info("LOOP %s  |  CAM %.1f fps, AI %.1f fps", perf.Stages.text(self.last_perf),
+                                     float(self.camera_fps_source() or 0.0), self.ai_fps)
                     if time.time() - self._ai_since >= 1.0:
                         self.ai_fps = self._ai_count / (time.time() - self._ai_since)
                         self._ai_count, self._ai_since = 0, time.time()
@@ -2275,6 +2277,7 @@ class App(tk.Tk):
         self._setup_styles()
         self._build_gui()
         
+        self.processing_thread.camera_fps_source = lambda: self.camera_thread.fps
         self.controller.start()
         self.camera_thread.start()
         self.processing_thread.start()
