@@ -2602,7 +2602,7 @@ class App(tk.Tk):
                 tk.Label(grid, text=f"A{i:02d}", font=(F, -13, "bold"), fg=ui.WARN if reject else ui.TEXT, bg=ui.PANEL, anchor="w").grid(row=r, column=1, sticky="w")
                 address = self.relay_output.address_of(i)
                 tk.Label(grid, text=f"M{address}" if address is not None else "?", font=(F, -12), fg=ui.MUTED, bg=ui.PANEL, anchor="w").grid(row=r, column=2, sticky="w")
-                classes = ttk.Label(grid, text="", width=30, anchor="w", font=(F, -12, "bold"), background=ui.PANEL, cursor="arrow" if reject else "hand2")
+                classes = ttk.Label(grid, text="", width=30, anchor="w", font=(F, -12, "bold"), background=ui.PANEL, cursor="hand2")
                 classes.grid(row=r, column=3, sticky="w")
                 classes.bind("<Button-1>", lambda e, x=i: self._popup_mapper(x))
                 self.pn_map_lbls[i] = classes
@@ -5719,7 +5719,10 @@ except Exception as e:
                                            else "Every class and grade has an ejector." + end,
                                            fg=self.colors["warning"] if lines else self.colors["success"])
             problems = self._mapping_problems(mapping)
-            self.lbl_map_problem.config(text=("SAVE IS BLOCKED\n" + "\n".join(problems)) if problems else "")
+            test = [f"A{r:02d} (reject ejector) also fires for: {', '.join(n)}  - DELAY TEST ONLY, remove it afterwards"
+                    for r, n in relay_mapping.on_reject(mapping).items()]
+            self.lbl_map_problem.config(text=("SAVE IS BLOCKED\n" + "\n".join(problems)) if problems else "\n".join(test),
+                                        fg=self.colors["danger"] if problems else self.colors["warning"])
 
     def _dialog(self, title, width=980, height=660):
         """A modal dialog window in the theme. In the self-screenshot mode it is placed outside the visible screen."""
@@ -5752,16 +5755,15 @@ except Exception as e:
         for roi, found in relay_mapping.duplicates(mapping).items():
             for name, relays in found.items():
                 out.append(f"ROI {roi}: {name} is on ejectors " + " and ".join(f"A{r:02d}" for r in relays) + " (only one is allowed)")
-        for relay, names in relay_mapping.wrongly_on_reject(mapping).items():
-            out.append(f"A{relay:02d} is the reject ejector but has {', '.join(names)}")
         return out
 
     def _popup_mapper(self, act_id):
         """Multi-select picker of one ejector: several classes / grades may share it; a class that is on another
         ejector of the ROI is moved here only after the question "move it here?"."""
-        if relay_mapping.is_reject(act_id):
-            messagebox.showinfo(f"A{act_id:02d}", f"A{act_id:02d} is the reject ejector of ROI {relay_mapping.roi_of(act_id)} (Double, Undefined, "
-                                "REJECTION while it has no ejector, and every class without an ejector).\n\nNo class can be assigned to it.")
+        if relay_mapping.is_reject(act_id) and not messagebox.askokcancel(
+                f"A{act_id:02d}", f"A{act_id:02d} is the reject ejector of ROI {relay_mapping.roi_of(act_id)} (Double, Undefined, "
+                "REJECTION while it has no ejector, and every class without an ejector).\n\nA class on it is for a DELAY TEST only: "
+                "the ejector then fires for that class AND for every reject. Remove the class after the test.\n\nContinue?"):
             return
         roi, mirror_id = relay_mapping.roi_of(act_id), relay_mapping.mirror(act_id)
         with self.shared_state.lock:

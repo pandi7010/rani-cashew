@@ -59,14 +59,17 @@ class RelayMappingTest(unittest.TestCase):
         self.assertEqual(rm.resolve(rm.lookup(with_group)[1], rm.grade_candidates("SW", "W210")), 11)
         self.assertEqual(rm.resolve(rm.lookup(with_group)[1], rm.grade_candidates("SW", "W180")), 12)     # its own grade first
 
-    def test_reject_ejectors_take_no_class(self):
-        self.assertRaises(ValueError, rm.assign, BASE, 1, ["UPW"])
-        self.assertRaises(ValueError, rm.assign, BASE, 21, ["UPW"])
+    def test_reject_ejectors_can_take_a_class_for_a_delay_test(self):
         self.assertRaises(ValueError, rm.assign, BASE, 41, ["UPW"])
-        stored = {1: ["UPW"], 21: ["UPW"], 4: ["OIL"]}
-        self.assertEqual(rm.wrongly_on_reject(stored), {1: ["UPW"], 21: ["UPW"]})
-        self.assertNotIn("upw", rm.lookup(stored)[1])                                   # ignored: UPW is not assigned
-        self.assertEqual(rm.label(stored, 1), "REJECT - FIXED")
+        given = rm.assign(BASE, 1, ["UPW"])                                             # mirrored to A21
+        self.assertEqual(rm.on_reject(given), {1: ["UPW"], 21: ["UPW"]})
+        self.assertEqual(rm.target_of(rm.lookup(given)[1], 1, ["UPW"]), (1, True))
+        self.assertEqual(rm.target_of(rm.lookup(given)[2], 2, ["UPW"]), (21, True))
+        self.assertEqual(rm.label(given, 1), "REJECT + UPW  (TEST)")
+        self.assertEqual(rm.label(BASE, 1), "REJECT - FIXED")
+        self.assertNotIn(1, rm.free_relays(BASE, 1))                                    # never offered as a free ejector
+        for name in ("DOUBLE KERNEL", "UNDEFINED"):                                     # rejects still go to 1 / 21
+            self.assertEqual(rm.reject_target(rm.lookup(given)[1], 1, name), 1)
 
     def test_roi2_mirror_with_a_combined_row(self):
         start = {7: ["OIL"], 27: ["OIL"], 10: ["DW1"], 30: ["DW1"], 28: ["DW2"]}
@@ -130,7 +133,7 @@ class RelayMappingTest(unittest.TestCase):
         with open(os.path.join(ROOT, "pneumatic_config.json"), encoding="utf-8") as f:
             mapping = json.load(f)["mapping"]
         self.assertEqual(rm.duplicates(mapping), {})
-        self.assertEqual(rm.wrongly_on_reject(mapping), {})
+        self.assertEqual(rm.on_reject(mapping), {})
 
     def test_rejection_has_its_own_ejector_when_mapped(self):
         tables = rm.lookup(rm.owner_mapping())

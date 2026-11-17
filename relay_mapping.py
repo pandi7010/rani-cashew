@@ -4,7 +4,8 @@ no class name is tied to an ejector number in the code, so any combination works
 Rules (owner, 2026-10-09):
   * One ejector may carry several classes / grades (DW1 + DW2, W180 + SW180, PKW1 + PKW2 ...).
   * One class / grade may be on only ONE ejector per ROI. Ticking it on a second ejector means "move it".
-  * Ejectors 1 (ROI 1) and 21 (ROI 2) are reject only: nothing can be assigned to them.
+  * Ejectors 1 (ROI 1) and 21 (ROI 2) are the reject ejectors. A class CAN be put on them, but only to test the delay
+    (owner, 2026-11-17): the ejector then takes that class AND every reject. The Pneumatic page warns while it is so.
   * A class or grade without an ejector goes to the reject ejector of its ROI.
   * An ejector without a class is free and is never fired by grading.
   * ROI 2 mirrors ROI 1: ejector r in ROI 1 and r + 20 in ROI 2 (when the mirror option is used).
@@ -18,7 +19,7 @@ from class_registry import normalize_name
 
 RELAYS_PER_ROI = 20
 REJECT_RELAY = {1: 1, 2: 21}
-ROI_RELAYS = {1: range(2, 21), 2: range(22, 41)}        # the ejectors a class can be assigned to
+ROI_RELAYS = {1: range(1, 21), 2: range(21, 41)}        # the ejectors a class can be assigned to (1 / 21 only as a test)
 OWN_EJECTOR_REJECTS = ["REJECTION"]                     # rejected classes that may have their own ejector (owner, 2026-10-23)
 ALL_RELAYS = range(1, 41)
 
@@ -91,8 +92,8 @@ def duplicates(mapping) -> Dict[int, Dict[str, List[int]]]:
     return out
 
 
-def wrongly_on_reject(mapping) -> Dict[int, List[str]]:
-    """Classes stored on a reject ejector (1 / 21): not allowed, they would be ignored."""
+def on_reject(mapping) -> Dict[int, List[str]]:
+    """Classes put on a reject ejector (1 / 21). Allowed for a delay test only; the page shows a warning while any is there."""
     m = clean(mapping)
     return {relay: m[relay] for relay in REJECT_RELAY.values() if m[relay]}
 
@@ -122,8 +123,6 @@ def assign(mapping, relay: int, names: Iterable[str], move: bool = False, mirror
     mirror_roi=True does the same on the mirror ejector of the other ROI."""
     if relay not in ALL_RELAYS:
         raise ValueError(f"ejector {relay} does not exist (1-40)")
-    if is_reject(relay):
-        raise ValueError(f"ejector {relay} is the reject ejector: no class can be assigned to it")
     names = [n for n in clean({relay: list(names)})[relay]]
     m = clean(mapping)
     for target in ([relay, mirror(relay)] if mirror_roi else [relay]):
@@ -204,14 +203,14 @@ def unassigned(mapping, classes: Iterable[str], grades: Iterable[str] = (), roi:
 
 def free_relays(mapping, roi: int) -> List[int]:
     m = clean(mapping)
-    return [relay for relay in ROI_RELAYS[roi] if not m[relay]]
+    return [relay for relay in ROI_RELAYS[roi] if not m[relay] and not is_reject(relay)]
 
 
 def label(mapping, relay: int) -> str:
     """Text of an ejector row."""
-    if is_reject(relay):
-        return "REJECT - FIXED"
     names = clean(mapping)[relay]
+    if is_reject(relay):
+        return "REJECT + " + ", ".join(names) + "  (TEST)" if names else "REJECT - FIXED"
     return ", ".join(names) if names else "(free)"
 
 

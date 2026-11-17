@@ -4,6 +4,24 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-11-17 (17): A01 / A21 can take a class (delay test only)
+
+Owner: "like other ejectors i need to change the class for A01 and A21" (to check the delay time); answered: only while testing,
+DOUBLE / Undefined stay fixed on A01 / A21.
+
+- `relay_mapping.py`: A01 / A21 are in `ROI_RELAYS`, `assign()` accepts them; `wrongly_on_reject()` became `on_reject()`
+  (information, no longer blocks saving). They are never offered as "free" ejectors. Label: `REJECT + UPW  (TEST)`.
+- Pneumatic page: clicking A01 / A21 asks "delay test only ... continue?" and then opens the normal picker; while a class is
+  on them an orange warning shows under the events list. `reject_target()` is unchanged: DOUBLE, Undefined and unmapped
+  classes still go to A01 / A21, so that valve now fires for the test class AND every reject.
+- Earlier today: the 30 s LOOP log line shows `CAM x fps, AI y fps` (commit dbbcdae).
+
+Tested: ast, 227 tests (the old "no class on a reject ejector" test now checks the new rule), fake-PLC self-test. Not tested:
+a real fire on the machine. **Restart the program.** How to test: STOP, click A01, tick a class, SAVE PNEUMATICS, run a cashew of
+that class, watch grader.log "[FIRE] ejector 1 ... delay". Afterwards untick the class again.
+
+---
+
 ## 2026-10-24 (16): Training: limited class weights, label smoothing without weights
 
 Owner: "now check i have trained a new model. tell me shall i use that or not." Two models trained today, neither usable:
