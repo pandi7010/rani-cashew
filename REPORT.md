@@ -4,6 +4,19 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-11-17 (18): SAVE PNEUMATICS = one click
+
+Owner: SAVE PNEUMATICS must not ask anything else; one click saves everything.
+
+- Removed the "whole table" confirmation and the "Saved" popup. The click saves delays, distances, pulse, speed and the
+  mapping at once, and writes `Pneumatics saved` to grader.log.
+- Kept: the error popup when the mapping is broken (NOT saved) and the save-error popup, because then nothing was saved.
+- `_confirm_mapping_summary` is no longer called (left in the file).
+
+Tested: ast, unit tests. Not tested: clicking it on the screen. Restart the program.
+
+---
+
 ## 2026-11-17 (17): A01 / A21 can take a class (delay test only)
 
 Owner: "like other ejectors i need to change the class for A01 and A21" (to check the delay time); answered: only while testing,

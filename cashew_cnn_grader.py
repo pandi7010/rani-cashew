@@ -5580,8 +5580,6 @@ except Exception as e:
         if problems:
             messagebox.showerror("SAVE PNEUMATICS", "NOT saved. Repair the class -> ejector mapping first:\n\n" + "\n".join(problems))
             return
-        if not self._confirm_mapping_summary():
-            return
         try:
             with self.shared_state.lock:
                 for act_id in range(1, NUM_ACTUATORS + 1):
@@ -5621,7 +5619,7 @@ except Exception as e:
                 pass
             self.shared_state.save_to_config(CFG_PATH)
             self._mapping_dirty = False
-            messagebox.showinfo("Saved", "Pneumatic delays, distances and the class -> ejector mapping are saved.")
+            log.info("Pneumatics saved (delays, distances, class -> ejector mapping)")
         except Exception as e:
             messagebox.showerror("Save Error", f"Failed to save pneumatics: {e}")
 
@@ -5864,7 +5862,7 @@ except Exception as e:
         ui.FlatButton(buttons, "CANCEL", command=win.destroy, kind="muted", height=40, width=120).pack(side=tk.RIGHT, padx=(0, 8))
         ui.FlatButton(buttons, "FREE THIS EJECTOR", command=lambda: [v.set(False) for v in vars_map.values()] + [moved.clear()] + [paint(n) for n in vars_map],
                       kind="danger", height=40, width=200).pack(side=tk.LEFT)
-        tk.Label(win, text="Not saved to the settings file until SAVE PNEUMATICS (it shows the whole table first).", font=(F, ui.F_SMALL), fg=ui.MUTED,
+        tk.Label(win, text="Not saved to the settings file until SAVE PNEUMATICS.", font=(F, ui.F_SMALL), fg=ui.MUTED,
                  bg=ui.BG).pack(anchor="w", padx=20, pady=(0, 14))
         self._mapper_window = (win, vars_map, on_tick, on_ok, mirror_var)      # for the self-test
 
