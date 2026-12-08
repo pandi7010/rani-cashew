@@ -58,6 +58,7 @@ import dataset_ops
 import relay_mapping
 import decision
 import defect_size
+import second_ejector
 import grading_config
 import lane_tracker
 from lane_tracker import LaneTracker, Detection, crossing_time, track_speed
@@ -1049,6 +1050,7 @@ class ProcessingThread(threading.Thread):
         # Masks, features and CNN crops of the cashews of one frame are made side by side (OpenCV releases the GIL).
         self._pool = ThreadPoolExecutor(max_workers=self.WORKERS, thread_name_prefix="Measure")
         self._clean_frame = None
+        self.second = second_ejector.Chooser()
         self.frame_time = time.time()
         self.ai_fps, self._ai_count, self._ai_since = 0.0, 0, time.time()   # frames graded per second
         self.camera_fps_source = lambda: 0.0     # set by the App: returns the camera's frames per second (for the LOOP log line)
@@ -1861,6 +1863,16 @@ class ProcessingThread(threading.Thread):
         if relay is not None and 1 <= relay <= NUM_ACTUATORS:
             d_ms, p_ms = self.shared_state.get_timing(relay)
             fire_delay, plan = self._fire_plan(trk, rid, relay, flow, line, t_ms, d_ms, p_ms, late_ms, belt)
+            # Second ejector of a grade ("W320 (1)" in the mapping): same grade, only the ejector differs.
+            first, other, used_second = relay, None, False
+            if d.result == decision.GOOD and grade == second_ejector.GRADE:
+                other = relay_mapping.resolve(map_dict, [second_ejector.NAME])
+            start_ms = time.monotonic() * 1000.0 + fire_delay
+            if other is not None and other != first and self.second.use_second(size_cfg.get("second_ejector"), rid, mm_length, start_ms, p_ms):
+                relay, used_second = other, True
+                label = label.replace(f"A{first:02d}", f"A{relay:02d}")
+                d_ms, p_ms = self.shared_state.get_timing(relay)
+                fire_delay, plan = self._fire_plan(trk, rid, relay, flow, line, t_ms, d_ms, p_ms, late_ms, belt)
             timing = None
             if getattr(self.controller, "timing_sink", None) is not None:       # measurement only, never changes the fire
                 try:
@@ -1871,6 +1883,8 @@ class ProcessingThread(threading.Thread):
                     _throttle.exception("fire_timing", "Fire timing measurement failed (the fire itself is not affected)")
             fire_result = self.controller.fire(relay, fire_delay, p_ms, source=f"{trk.id} {label}",
                                                **({"timing": timing} if timing is not None else {}))
+            if other is not None and fire_result == "SCHEDULED":
+                self.second.scheduled(rid, used_second, start_ms)
             cid = self.registry.id_for(d.result)
             if cid is not None:
                 with self.fire_lock:
@@ -6110,7 +6124,7 @@ except Exception as e:
                                            fg=self.colors["warning"] if lines else self.colors["success"])
             problems = self._mapping_problems(mapping)
             test = [f"A{r:02d} (reject ejector) also fires for: {', '.join(n)}  - DELAY TEST ONLY, remove it afterwards"
-                    for r, n in relay_mapping.on_reject(mapping).items()]
+                    for r, n in relay_mapping.on_reject(mapping).items()] + second_ejector.warnings(mapping)
             self.lbl_map_problem.config(text=("SAVE IS BLOCKED\n" + "\n".join(problems)) if problems else "\n".join(test),
                                         fg=self.colors["danger"] if problems else self.colors["warning"])
 
@@ -6166,11 +6180,11 @@ except Exception as e:
                  font=(F, ui.F_SMALL), fg=ui.MUTED, bg=ui.BG, justify="left").pack(anchor="w", padx=20, pady=(0, 10))
 
         classes, grades = self._mapping_names()
-        known = {normalize_name(n) for n in classes + grades + relay_mapping.GROUPS}
+        known = {normalize_name(n) for n in classes + grades + relay_mapping.GROUPS + [second_ejector.NAME]}
         extra = [n for r in relay_mapping.ALL_RELAYS for n in mapping[r] if normalize_name(n) not in known]     # names already in the mapping
         seen, options = set(), []
         for title, names in (("DEFECT CLASSES", classes), ("GOOD GROUPS (catch every grade without its own ejector)", relay_mapping.GROUPS),
-                             ("WW GRADES", relay_mapping.GRADES_WW), ("SW GRADES", relay_mapping.GRADES_SW), ("OTHER NAMES IN THE MAPPING", extra)):
+                             ("WW GRADES", relay_mapping.GRADES_WW + [second_ejector.NAME]), ("SW GRADES", relay_mapping.GRADES_SW), ("OTHER NAMES IN THE MAPPING", extra)):
             group = [n for n in names if normalize_name(n) not in seen and not seen.add(normalize_name(n))]
             if group:
                 options.append((title, group))
@@ -6204,6 +6218,15 @@ except Exception as e:
             else:
                 moved.pop(name, None)
             paint(name)
+            # Owner, 2026-12-08: the second W320 ejector takes the SW names' place while colour split is off.
+            if name == second_ejector.NAME and vars_map[name].get() and not self.shared_state.size_config.get("colour", {}).get("enabled"):
+                gone = second_ejector.sw_names([n for n, v in vars_map.items() if v.get()])
+                for other_name in gone:
+                    vars_map[other_name].set(False)
+                    moved.pop(other_name, None)
+                    paint(other_name)
+                if gone:
+                    note.config(text=f"Unticked (colour split is off): {', '.join(gone)}")
 
         body = tk.Frame(win, bg=ui.BG)
         body.pack(fill=tk.BOTH, padx=20)
@@ -7210,6 +7233,30 @@ except Exception as e:
             self.cs_teach_buttons[grade] = button
             self.cs_grade_taught[grade] = text(line, "", colour=ui.MUTED, anchor="w")
             self.cs_grade_taught[grade].pack(side=tk.LEFT, padx=6)
+            if grade == second_ejector.GRADE:       # the second ejector: its own row, no limits of its own
+                line = tk.Frame(table, bg=ui.PANEL)
+                line.pack(fill=tk.X, pady=1)
+                text(line, second_ejector.NAME, bold=True, size=ui.F_BODY, width=9, anchor="w").pack(side=tk.LEFT)
+                cell = tk.Frame(line, bg=ui.PANEL, width=224, height=28)
+                cell.pack(side=tk.LEFT)
+                cell.pack_propagate(False)
+                text(cell, "same grade and length as W320", colour=ui.MUTED, size=-11, anchor="w").pack(side=tk.LEFT)
+                self.lbl_cs_second = text(line, "", bold=True, colour=ui.ACCENT, width=22, anchor="w")
+                self.lbl_cs_second.pack(side=tk.LEFT)
+                second = {**second_ejector.DEFAULTS, **ss.size_config.get("second_ejector", {})}
+                self.cs_second_mode = tk.StringVar(value=second["mode"])
+                self.cs_second_split = tk.StringVar(value="" if second["split_mm"] is None else f"{second['split_mm']:g}")
+                line = tk.Frame(table, bg=ui.PANEL)
+                line.pack(fill=tk.X, pady=1)
+                text(line, "", width=9).pack(side=tk.LEFT)
+                text(line, "goes to W320 (1) by", colour=ui.MUTED, size=-11).pack(side=tk.LEFT)
+                ttk.Combobox(line, textvariable=self.cs_second_mode, values=second_ejector.MODES, state="readonly", width=14).pack(side=tk.LEFT, padx=8)
+                text(line, "split mm (LENGTH SPLIT only)", colour=ui.MUTED, size=-11).pack(side=tk.LEFT)
+                entry(line, self.cs_second_split, 6).pack(side=tk.LEFT, padx=8, ipady=2)
+                self.cs_second_mode.trace_add("write", changed)
+                self.cs_second_split.trace_add("write", changed)
+                self.lbl_cs_second_warn = text(table, "", colour=ui.WARN, size=-11, anchor="w", justify="left", wraplength=780)
+                self.lbl_cs_second_warn.pack(fill=tk.X)
         text(right, "A grade holds a cashew when MIN <= length < MAX (empty = no limit). Outside every grade of its colour: reject ejector. "
                     "The ejector comes from the ejector mapping (Pneumatic page). TEACH is optional.",
              colour=ui.MUTED, size=-11, anchor="w", justify="left", wraplength=780).pack(fill=tk.X, padx=16, pady=(4, 0))
@@ -7486,6 +7533,8 @@ except Exception as e:
             number = lambda var: float(var.get().strip().replace(",", "."))
             shape = {key[1]: number(var) for key, var in self.cs_vars.items() if key[0] == "shape"}
             double_length = number(self.cs_vars[("double", "max_single_length_mm")])
+            second = {"mode": self.cs_second_mode.get(),
+                      "split_mm": number(self.cs_second_split) if self.cs_second_split.get().strip() else None}
             grades = self._cs_grades_from_fields()
         except ValueError:
             messagebox.showerror("Colour & Size", "Please check the numbers: one field is not a number.")
@@ -7499,6 +7548,9 @@ except Exception as e:
                 return False
         if double_length <= 0:
             messagebox.showerror("Colour & Size", "Sizes must be above 0.")
+            return False
+        if second["mode"] == second_ejector.SPLIT and not second["split_mm"]:
+            messagebox.showerror("Colour & Size", "LENGTH SPLIT needs a split length in mm.")
             return False
         colour_cfg = self._cs_colour_cfg()
         if self.cs_threshold_var.get().strip() and colour_cfg["threshold"] is None:
@@ -7517,7 +7569,8 @@ except Exception as e:
                  + ["colour  " + line for line in colour_size.changes({k: old_colour.get(k) for k in keys}, {k: colour_cfg[k] for k in keys})]
                  + ["shape  " + line for line in colour_size.changes({k: ss.grading["shape"].get(k) for k in shape}, shape)]
                  + ["double  " + line for line in colour_size.changes({"max_single_length_mm": ss.grading["double"]["max_single_length_mm"]},
-                                                                         {"max_single_length_mm": double_length})])
+                                                                         {"max_single_length_mm": double_length})]
+                 + ["W320 (1)  " + line for line in colour_size.changes({**second_ejector.DEFAULTS, **ss.size_config.get("second_ejector", {})}, second)])
         if not lines:
             self.lbl_cs_unsaved.config(text="")
             self.lbl_cs_saved.config(text="Nothing was changed.", fg=ui.MUTED)
@@ -7536,6 +7589,7 @@ except Exception as e:
                            and all(stored.get(grade, {}).get(key) == row[key] for key in ("l_min", "l_max"))}, **row, **pending.get(grade, {})}
                 for grade, row in grades.items()}
             ss.size_config["teach_k"] = self._size_teach_k()
+            ss.size_config["second_ejector"] = second
         self._size_taught_pending = {}
         g = copy.deepcopy(ss.grading)
         g["shape"].update(shape)
@@ -7620,6 +7674,16 @@ except Exception as e:
                 shown.append("no fire" if relay is None else (f"A{relay:02d}" if assigned else f"reject A{relay:02d}"))
             label = "no fire (end of belt)" if shown == ["no fire", "no fire"] else " / ".join(shown)
             self.cs_grade_ejector[grade].config(text=label, fg=ui.MUTED if "no fire" in label else (ui.WARN if "reject" in label else ui.ACCENT))
+        found = [relay_mapping.resolve(tables[roi], [second_ejector.NAME]) for roi in (1, 2)]
+        self.lbl_cs_second.config(text=" / ".join("off" if r is None else f"A{r:02d}" for r in found),
+                                  fg=ui.MUTED if found == [None, None] else ui.ACCENT)
+        with ss.lock:
+            everything = relay_mapping.clean(ss.mapping_by_act)
+        texts = second_ejector.warnings(everything)
+        texts.append(second_ejector.split_warning(ss.size_config.get("second_ejector"), ss.size_config.get("grades")))
+        if not all(found):
+            texts.append("Off in a ROI without it: give an ejector the name W320 (1) on the Pneumatic page.")
+        self.lbl_cs_second_warn.config(text="\n".join(t for t in texts if t))
         rows = [(s["id"], s.get("shown") or s["label"], s.get("colour") or "-",
                  "-" if s.get("colour_value") is None else f"{s['colour_value']:.1f}", f"{s['l']:.1f}", f"{s['w']:.1f}", f"{s['a']:.0f}",
                  s.get("grade") or "-", f"A{s['relay']:02d}" if s.get("relay") else "-") for s in reversed(samples)]

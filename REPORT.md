@@ -4,6 +4,26 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (37): p12 applied: second W320 ejector "W320 (1)", LENGTH SPLIT
+
+Applied while STOPPED. Changes on top of the proposal: default mode LENGTH SPLIT with split 24.66 mm; ticking W320 (1) in the ejector picker unticks the SW names on
+that ejector while colour split is off; the page warns when the split is outside the W320 range.
+
+**Median W320 length today** (logged good cashews):
+
+| which cashews | ROI 1 | ROI 2 |
+|---|---|---|
+| length 23.5 - 26 mm (the table used most of the day) | 24.66 | 24.66 |
+| logged as W320 (all tables of the day mixed) | 24.46 | 24.37 |
+| length 20 - 24 mm (the table saved at 20:05, active now) | 22.77 | 22.78 |
+
+**With W320 = 20 - 24 mm a split of 24.66 sends nothing to W320 (1).** For two halves with this table: about 22.8.
+
+Full tests 303 OK; self-test exit 0. In the grading loop (faked GOOD result, temporary settings): split below every length -> A14 / A34, above -> A12 / A32,
+ALTERNATE uses both. Not tested on the machine; A14 / A34 delays not checked with cashews.
+
+---
+
 ## 2026-12-08 (36): p10 checks finished; `defect_mm` log column fixed
 
 The remaining check showed `defect_mm` empty in the cashew CSV: the value had been added to the on-screen record, not to the log row. Fixed while STOPPED.
