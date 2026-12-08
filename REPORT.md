@@ -4,6 +4,25 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (21): Belt speed in the fire timing log, and logs/belt_speed_runs.csv (measurement only)
+
+Owner: compare the belt speed between restarts. Added to the fire timing log (commit 7f85eac):
+
+- `belt_speed.py`: `BeltSpeedMeter` = rolling median (last 50 decided cashews per lane, track speed over the whole track, only
+  tracks seen >= 8 times, not stuck, travelled >= 150 px). Cleared at every START.
+- Every `fire_timing_*.csv` row now has `speed_med_px_ms`, `speed_med_mm_s`, `speed_n`, `px_per_mm` (rolling median of the lane at that
+  moment; `speed_n` below 20 = not settled yet). `belt_px_ms` (the tracker's own lane speed, which the program uses) stays.
+- `logs/belt_speed_runs.csv`: per lane, one line 5 minutes after every START (`when` = 5min) and one when the run is stopped
+  (`when` = stop, only if the run lasted >= 60 s): date, time, when, run_s, roi, vfd_note, speed_px_ms, speed_mm_s, px_per_mm, n,
+  p10_mm_s, p90_mm_s (statistics of the whole run). `vfd_note` is read from the one-line text file `logs/vfd_note.txt` if you
+  create it (e.g. `VFD 42.0 Hz`); the program has no VFD setting of its own.
+- Nothing that fires a valve changed.
+
+Tested: ast, 240 unit tests, fake-PLC self-test, the new `ProcessingThread` methods with a stand-in object. Not tested: a real run.
+Restart the program.
+
+---
+
 ## 2026-12-08 (20): Fire timing log (measurement only)
 
 Owner: "many cashews are missed by the air ejector". Investigation (read-only) found that the delay starts when the fire

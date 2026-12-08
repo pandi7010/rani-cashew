@@ -30,7 +30,8 @@ class Writing(unittest.TestCase):
     def test_a_row_ends_up_in_the_daily_csv(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = ftl.FireTimingLog(tmp).start()
-            log.write({"id": "R1-1", "relay": 4, "result": "SENT", "late_ms": 63.04, "on_write_ms": 2.5, "t_cross_ms": ""})
+            log.write({"id": "R1-1", "relay": 4, "result": "SENT", "late_ms": 63.04, "on_write_ms": 2.5, "t_cross_ms": "",
+                       "speed_med_px_ms": 4.5789, "speed_med_mm_s": 472.64, "speed_n": 50})
             log.flush()
             log.stop()
             files = [f for f in os.listdir(tmp) if f.startswith("fire_timing_")]
@@ -39,6 +40,7 @@ class Writing(unittest.TestCase):
                 rows = list(csv.DictReader(f))
             self.assertEqual(list(rows[0].keys()), ftl.CSV_FIELDS)
             self.assertEqual((rows[0]["id"], rows[0]["relay"], rows[0]["late_ms"], rows[0]["on_write_ms"]), ("R1-1", "4", "63.0", "2.5"))
+            self.assertEqual((rows[0]["speed_med_px_ms"], rows[0]["speed_med_mm_s"], rows[0]["speed_n"]), ("4.579", "472.6", "50"))
 
 
 if __name__ == "__main__":

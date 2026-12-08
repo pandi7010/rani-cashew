@@ -27,6 +27,8 @@ Columns
   merged          1 = another pulse of the same ejector was still ON (one longer pulse)
   pending         pulses waiting in the queue when this one was asked for
   progress_px     how far past the line the centroid was at the decision;  belt_px_ms = belt speed used by the program
+  speed_med_px_ms rolling median of the last 50 measured cashews of this lane (belt_speed.py), speed_med_mm_s the same in mm/s,
+                  speed_n how many samples are in it (fewer than 20 = not settled), px_per_mm = calibration used for the mm/s value
 """
 import csv
 import logging
@@ -41,7 +43,7 @@ log = logging.getLogger("fire_timing")
 CSV_FIELDS = ["time", "id", "roi", "relay", "label", "result", "t_frame_ms", "t_cross_ms", "t_decide_ms", "age_ms",
               "overshoot_ms", "late_ms", "late_from", "comp_ms", "delay_set_ms", "delay_used_ms", "pulse_set_ms",
               "due_ms", "on_start_ms", "start_error_ms", "on_write_ms", "off_start_ms", "off_write_ms", "on_actual_ms",
-              "refresh_max_ms", "merged", "pending", "progress_px", "belt_px_ms", "error"]
+              "refresh_max_ms", "merged", "pending", "progress_px", "belt_px_ms", "speed_med_px_ms", "speed_med_mm_s", "speed_n", "px_per_mm", "error"]
 
 
 def decision_times(frame_wall_ms, cross_wall_ms, wall_now_s=None, mono_now_s=None):
@@ -118,7 +120,7 @@ class FireTimingLog:
         out["time"] = when.strftime("%H:%M:%S.%f")[:-3]
         for key, value in out.items():
             if isinstance(value, float):
-                out[key] = f"{value:.1f}"
+                out[key] = f"{value:.3f}" if key.endswith("_px_ms") or key == "px_per_mm" else f"{value:.1f}"
             elif value is None:
                 out[key] = ""
         with open(path, "a", newline="", encoding="utf-8") as f:

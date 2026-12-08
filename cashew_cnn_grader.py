@@ -61,6 +61,7 @@ import lane_tracker
 from lane_tracker import LaneTracker, Detection, crossing_time, track_speed
 from cashew_log import CashewLog
 from fire_timing_log import FireTimingLog, decision_times
+import belt_speed
 
 log = app_paths.setup_logging("grader")
 
@@ -979,6 +980,8 @@ class ProcessingThread(threading.Thread):
         self.cashew_log = CashewLog(app_paths.LOGS_DIR, keep_days=int(frame_log.get("keep_days", 7)),
                                     frames_enabled=bool(frame_log.get("enabled", True))).start()
         self.fire_timing_log = FireTimingLog(app_paths.LOGS_DIR).start()     # measurement only: logs/fire_timing_*.csv
+        self.belt_meter = belt_speed.BeltSpeedMeter()       # measured belt speed per lane (logging only)
+        self._run_since, self._run_line_written = None, False
         self._tracking_reset = threading.Event()
         
         self.device = 0 if (_CNN_AVAILABLE and _torch.cuda.is_available()) else 'cpu'
@@ -1168,6 +1171,7 @@ class ProcessingThread(threading.Thread):
                     # Don't draw rulers here, just process it directly to save massive amounts of CPU on the 5MP frame
                     # The screen picture is made at most DISPLAY_FPS times per second; every frame is graded.
                     show = time.time() - self._last_shown >= 1.0 / self.DISPLAY_FPS
+                    self._belt_run_tick(state, running=True)
                     frame_drawn = self._process_frame(frame_full, state, draw=show)
                     pt = self.perf.start()
                     self.perf.frame()
@@ -1197,6 +1201,7 @@ class ProcessingThread(threading.Thread):
                         geometry = {"scale": scale, "x_off": x_off, "y_off": y_off, "orig_w": w, "orig_h": h}
                     self.perf.lap("picture for the screen", pt)
                 else:
+                    self._belt_run_tick(state, running=False)
                     for tracker in self.trackers.values():
                         tracker.clear()
                     self.ai_fps = 0.0
@@ -1676,6 +1681,15 @@ class ProcessingThread(threading.Thread):
             self.undefined_capture.forget(trk.id)
             return
 
+        # Belt speed sample for the logs (measurement only): a cashew that was tracked far enough and was not stuck.
+        try:
+            sample = track_speed(trk.path, flow)
+            first_p, last_p = (fg.progress(flow, line, p[1], p[2]) for p in (trk.path[0], trk.path[-1]))
+            if sample and trk.hits >= 8 and not trk.stuck and abs(last_p - first_p) >= float(self.trackers[rid].params["min_travel_px"]):
+                self.belt_meter.add(rid, sample)
+        except Exception:
+            _throttle.exception("belt_sample", "Belt speed sample failed (nothing else is affected)")
+
         colour_values = colour_size.track_colour(feats)
         colour, colour_value = colour_size.colour_of(colour_values, size_cfg.get("colour"))
         relay, grade = None, ""
@@ -1732,6 +1746,7 @@ class ProcessingThread(threading.Thread):
                 try:
                     timing = {"id": trk.id, "roi": rid, "label": label, "comp_ms": late_ms, "delay_set_ms": d_ms,
                               "progress_px": fg.progress(flow, line, trk.cx, trk.cy), "belt_px_ms": belt,
+                              **self._speed_columns(rid, px_per_mm),
                               **decision_times(t_ms, crossing_time(trk.path, flow, line))}
                 except Exception:
                     _throttle.exception("fire_timing", "Fire timing measurement failed (the fire itself is not affected)")
@@ -1884,6 +1899,32 @@ class ProcessingThread(threading.Thread):
             "spots_max": top("spots"), "speed_px_ms": speed if speed is not None else "", "t_cross_ms": t_cross if t_cross is not None else "",
             "grade": grade, "relay": relay or "", "fire": fire_result, "late": "", "shadow": "; ".join(shadow),
         }, frames=frame_rows)
+
+    def _speed_columns(self, rid, px_per_mm):
+        """Rolling median belt speed of this lane for the fire_timing row."""
+        med, n = self.belt_meter.rolling(rid)
+        return {"speed_med_px_ms": "" if med is None else med, "speed_med_mm_s": "" if med is None else med / px_per_mm * 1000.0,
+                "speed_n": n, "px_per_mm": px_per_mm}
+
+    def _belt_run_tick(self, state, running):
+        """Per-run belt speed line (logs/belt_speed_runs.csv): 5 minutes after START, and when the run is stopped.
+        Measurement only. A new START starts a new run with an empty meter."""
+        try:
+            now = time.monotonic()
+            ppm = lambda roi: px_per_mm_of(state["size_config"], roi)
+            if running:
+                if self._run_since is None:
+                    self._run_since, self._run_line_written = now, False
+                    self.belt_meter.clear()
+                elif not self._run_line_written and now - self._run_since >= belt_speed.RUN_LINE_AFTER_S:
+                    self._run_line_written = True
+                    belt_speed.write_run_lines(app_paths.LOGS_DIR, "5min", now - self._run_since, self.belt_meter, ppm)
+            elif self._run_since is not None:
+                if now - self._run_since >= belt_speed.MIN_RUN_S:
+                    belt_speed.write_run_lines(app_paths.LOGS_DIR, "stop", now - self._run_since, self.belt_meter, ppm)
+                self._run_since = None
+        except Exception:
+            _throttle.exception("belt_run", "Belt speed run line failed (nothing else is affected)")
 
     WEAK_YOLO_CONF = 0.10               # faint YOLO boxes down to this confidence may continue a known cashew
     NOISE_MAX_HITS, NOISE_AREA_SHARE = 8, 0.25
