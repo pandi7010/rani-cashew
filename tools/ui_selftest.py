@@ -52,6 +52,8 @@ cfg = json.load(open(ROOT / "pneumatic_config.json"))
 cfg["camera_source"] = {"source": "file", "test_path": str(T / "belt"), "test_loop": True,
                         "test_fps": float(os.environ.get("GSN_SELFTEST_FPS", 25.0))}
 cfg["production_capture"] = {"enabled": False}
+if os.environ.get("GSN_SELFTEST_ENGINE"):       # "legacy" = relay_output.py instead of the default image engine (relay_image_output.py)
+    cfg["relay_engine"] = os.environ["GSN_SELFTEST_ENGINE"]
 # Fire timing in DISTANCE mode (belt_timing.py): reference speeds as the migration would set them; the simulated belt does not run at
 # the measured speed of the real machine, so the ratio will usually be outside +-10 % (clamp events are expected and are part of the check).
 cfg["timing"] = {"mode": "distance", "valve_response_ms": 0.0, "offset_mm": {str(i): 0.0 for i in range(1, 41)},
@@ -168,6 +170,10 @@ rows = list(_csv.DictReader(open(files[-1], encoding="utf-8"))) if files else []
 modes = sorted({r["timing_mode"] for r in rows})
 print("  fire_timing rows:", len(rows), "| modes:", modes, "| SENT:", sum(r["result"] == "SENT" for r in rows), "| clamp events:", sum(r["clamp_event"] == "1" for r in rows),
       "| late_ms median:", sorted(float(r["late_ms"]) for r in rows)[len(rows) // 2] if rows else "-")
+if rows:
+    errs = [float(r["start_error_ms"]) for r in rows if r.get("start_error_ms")]
+    print("  output engine:", sorted({r["engine"] for r in rows}), "| start_error_ms max:", max(errs) if errs else "-", "| writes_per_s:", sorted({r["writes_per_s"] for r in rows}),
+          "| engine stats:", getattr(out, "stats", lambda: {})())
 print("  Pneumatic page: mode", app._timing_switch.value, "|", app.lbl_speed[1].cget("text")[:100])
 if not os.environ.get("GSN_SELFTEST_QUICK"):
     app._switch_page("Pneumatic")

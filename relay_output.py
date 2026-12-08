@@ -30,8 +30,9 @@ CONVEYOR_RELAY, FEEDER_RELAY = 41, 42               # M140, M141: never driven f
 # results
 SENT, PLC_OFFLINE, REFUSED, WRITE_FAIL, READBACK_FAIL = "SENT", "PLC_OFFLINE", "REFUSED", "WRITE_FAIL", "READBACK_FAIL"
 NOT_RUNNING, NOT_STOPPED, CANCELLED, SCHEDULED = "NOT_RUNNING", "NOT_STOPPED", "CANCELLED", "SCHEDULED"
+DROPPED = "DROPPED"             # image engine: the PLC link was lost; the pulse had expired and was NOT fired late
 RESULT_TEXT = {SENT: "OK", SCHEDULED: "firing", PLC_OFFLINE: "PLC error: not connected", REFUSED: "refused (not an ejector)",
-               WRITE_FAIL: "PLC error: write failed", READBACK_FAIL: "PLC error: read-back wrong", NOT_RUNNING: "not fired: machine STOPPED",
+               WRITE_FAIL: "PLC error: write failed", READBACK_FAIL: "PLC error: read-back wrong", NOT_RUNNING: "not fired: machine STOPPED", DROPPED: "dropped: PLC link lost",
                NOT_STOPPED: "refused: machine is RUNNING", CANCELLED: "cancelled (STOP)"}
 MANUAL_LOG_FIELDS = ["time", "action", "relay", "m_address", "pulse_ms", "result", "sent_to_plc", "plc_connected", "error"]
 REFRESH_S = 0.05        # the coil is written ON again this often while the pulse lasts
@@ -168,6 +169,7 @@ class RelayOutput:
             due, on, off = pulse.get("due_mono"), pulse.get("on_start"), pulse.get("off_start")
             ms = lambda t: None if t is None else t * 1000.0
             row = dict(meta)
+            row.update(pulse.get("extra") or {})            # the image engine adds its own columns (relay_image_output.py)
             row.update({"relay": pulse["relay"], "result": result, "error": error, "pulse_set_ms": pulse["pulse_ms"],
                         "delay_used_ms": pulse["delay_ms"], "due_ms": ms(due), "on_start_ms": ms(on),
                         "start_error_ms": None if (due is None or on is None) else (on - due) * 1000.0,

@@ -4,6 +4,31 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (23): Coil-image ejector output (the fire path never waits for Modbus)
+
+Owner: fix the Modbus traffic jam, software only. Built `relay_image_output.py` (design and facts in PLAN.md 13.1), config `relay_engine`
+("image" is the default, "legacy" = the old `relay_output.py`, change the file and restart), `relay_keepalive_ms` (default 50).
+
+- Pulse engine (heap by due time, never I/O) sets / clears bits of an in-memory coil image; ONE sender thread sends the whole image with ONE FC15
+  when it changed ("latest state wins", no queue) and again every keep-alive while a valve is ON. The 50 ms per-relay refresh is gone: one frame whatever
+  the number of open valves. The pulse is `pulse` ms from the frame that carried its ON; a bit is never cleared before its ON was sent.
+- `fire()` no longer asks the driver anything (the old path took `driver.lock`, held by a running write): the link state is a flag set by the sender.
+- Link error: pulses that are ON or due are DROPPED (result `DROPPED`, counted, never fired late), reconnect, first frame ALL-OFF. ALL-OFF also at start, STOP,
+  ALL RELAYS OFF, exit. A PLC that refuses FC15 gets single coil writes of the changed bits (logged). Only coil addresses of ejectors 1-40 are written
+  (M140 / M141 never inside a frame).
+- `fire_timing_*.csv`: + engine, image_on_ms, reply_on_ms, image_off_ms, reply_off_ms, engine_late_ms, sender_wait_ms, writes_per_s, reconnects, dropped_total
+  (on_start_ms = the frame that carried the ON started, start_error_ms = on_start - due).
+- `tools/plc_hold_test.py` (owner, on the machine): how long the PLC keeps a coil ON after ONE write. The default keep-alive is 50 ms because the old tool says a
+  PLC ladder timer auto-resets coils; the real limit is unknown.
+- STEP 2 (PLC makes the pulse): proposal with address map and ladder in PLAN.md 13.2, not built.
+
+Tested: ast, 278 unit tests (new `tests/test_relay_image_output.py`: 8 fires per second on 2 ROIs with overlapping pulses (start_error_ms below 15, no overdue pulse, bounded
+frames per second), UPW / W450 / UPW order by due time, merge, disconnect during an active pulse (ALL-OFF first, expired pulses dropped, not fired late), STOP, exit, FC15
+fallback, `fire()` stays fast while a write holds the driver lock (and the old engine does not), the hold test), fake-PLC self-test with both engines. Not tested: a real PLC
+(FC15 on this PLC, real Modbus times). **Restart the program.** Go back: `"relay_engine": "legacy"` in pneumatic_config.json (program closed), start.
+
+---
+
 ## 2026-12-08 (22): Fire timing from distance and measured belt speed (timing.mode switch)
 
 Owner: delays must never be tuned in ms again; no patchwork; one valve response; clamp +-10 %, N = 50 / 20. Built (design in PLAN.md section 12):

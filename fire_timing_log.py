@@ -31,6 +31,12 @@ Columns
   speed_used_mm_s, ratio, raw_ratio, speed_source   belt speed used for this fire (belt_timing.py); raw_ratio = before the +-10 % limit;
                   speed_source = measured | reference (n=..) | CLAMPED;  clamp_event = 1 when the limit was applied
   distance_mm, offset_mm, valve_response_ms, late_used_ms   the numbers of the formula; late_used_ms = late_ms (+ comp for a cashew first seen after the line)
+  engine          image | legacy (relay_image_output.py / relay_output.py)
+  image engine only: image_on_ms = the ON bit entered the coil image;  on_start_ms = the FC15 that carried it started (start_error_ms = on_start - due);
+                  reply_on_ms = its reply came back;  on_write_ms = the FC15 round trip;  image_off_ms / off_start_ms / reply_off_ms / off_write_ms the same for OFF;
+                  engine_late_ms = image_on - due (the pulse engine);  sender_wait_ms = on_start - image_on (waiting for the sender);
+                  writes_per_s = FC15 frames sent in the second before the ON frame;  reconnects, dropped_total = counters at that moment;
+                  result DROPPED = the PLC link was lost, the pulse had expired and was not fired late
   computed_delay_ms   the formula before it is limited at 0 (negative = the fire was already late);  delay_used_ms = what was handed over
   speed_med_px_ms rolling median of the last 50 measured cashews of this lane (belt_speed.py), speed_med_mm_s the same in mm/s,
                   speed_n how many samples are in it (fewer than 20 = not settled), px_per_mm = calibration used for the mm/s value
@@ -50,7 +56,9 @@ CSV_FIELDS = ["time", "id", "roi", "relay", "label", "result", "t_frame_ms", "t_
               "due_ms", "on_start_ms", "start_error_ms", "on_write_ms", "off_start_ms", "off_write_ms", "on_actual_ms",
               "refresh_max_ms", "merged", "pending", "progress_px", "belt_px_ms", "speed_med_px_ms", "speed_med_mm_s", "speed_n", "px_per_mm",
               "timing_mode", "speed_used_mm_s", "ratio", "raw_ratio", "speed_source", "clamp_event", "distance_mm", "offset_mm",
-              "valve_response_ms", "late_used_ms", "computed_delay_ms", "error"]
+              "valve_response_ms", "late_used_ms", "computed_delay_ms",
+              "engine", "image_on_ms", "reply_on_ms", "image_off_ms", "reply_off_ms", "engine_late_ms", "sender_wait_ms", "writes_per_s",
+              "reconnects", "dropped_total", "error"]
 
 
 def decision_times(frame_wall_ms, cross_wall_ms, wall_now_s=None, mono_now_s=None):

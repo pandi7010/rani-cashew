@@ -717,3 +717,80 @@ ROI 2: difference -179 .. +0 mm, largest change -179 mm
 
 Nothing written (add --apply with the program closed).
 ```
+
+
+---
+
+## 13. Ejector output: STEP 1 built (coil image), STEP 2 proposed (PLC-side pulse, NOT built, waiting for approval)
+
+### 13.1 STEP 1, built (2026-12-08): `relay_image_output.py`, config `relay_engine` ("image" default, "legacy" = the old `relay_output.py`)
+
+Facts from the code that made it necessary: Modbus TCP through pyModbusTCP (`innovance_plc.py:35, 46-60`, host 192.168.1.88:502, unit 1, client
+timeout 0.5 s, one `driver.lock` for every request); Inovance EC320, coils M100-M139 = ejectors 1-40 (address 100 + relay - 1), M140 conveyor,
+M141 feeder (`inovance_config.json`, coil mode "Coil (FC01/05/15)"). The old engine did ON + a refresh write every 50 ms + OFF, one blocking request each,
+in ONE thread (5 requests per 200 ms pulse; with 8 pulses open at once about 160 refresh requests per second), and `RelayOutput.fire()` itself asked
+the driver whether the PLC is connected (`relay_output.py` `_refusal` -> `driver.is_connected()` takes `driver.lock`, which a running write holds until
+its reply or the 0.5 s timeout): the grading thread could wait for Modbus.
+
+New engine: pulse engine (heap by DUE TIME, instant, sets / clears bits of an in-memory coil image) + ONE sender thread (latest state wins: whenever
+the image differs from the last frame, one FC15 with the whole image; no queue; while a valve is ON the image is sent again every `relay_keepalive_ms`).
+The pulse ends `pulse` ms after the frame that carried its ON was SENT; a bit is never cleared before its ON was sent. Overlapping pulses on one ejector
+= one longer pulse, both reported. A link error: pulses that are ON or due are DROPPED (result `DROPPED`, never fired late), reconnect, the first frame
+is ALL-OFF. ALL-OFF also at start, STOP (image cleared at once), ALL RELAYS OFF and exit. If the PLC refuses FC15 (exception 1) the sender falls back to
+single coil writes of the changed bits. `fire()` never touches the driver: the link state is a flag set by the sender.
+
+**Keep-alive (open question for the owner).** The old diagnostics tool says the PLC ladder has a timer that auto-resets the coils (`innovance_plc.py`
+`_hold_alive_worker`: "overrides the Inovance PLC internal ladder timer auto-reset"); it refreshed every 120 ms, this program every 50 ms. How long the PLC
+really holds a coil is NOT known. The default stays 50 ms (the proven rate), but as ONE frame instead of one request per open valve.
+`tools/plc_hold_test.py --relay 20` (owner, machine STOPPED, program closed, nobody at the nozzles) measures it; use about half of the result as
+`relay_keepalive_ms`. If the PLC holds a coil much longer than 250 ms, 250 is enough.
+
+### 13.2 STEP 2, proposal: the PLC makes the pulse
+
+Goal: the PC writes ONE trigger per fire; the PLC owns the pulse length and the OFF. Then nothing on the PC side can leave a valve open (link loss, a crash),
+and the pulse length does not depend on Modbus timing. Addresses below are PROPOSALS: the owner confirms that they are free in the PLC program.
+
+| What | Modbus | PLC | Who writes |
+|---|---|---|---|
+| Valve request (exists) | coil 100-139 | M100-M139, ejector n = M(99 + n) | PLC (ladder), was the PC |
+| FIRE trigger, ejector n | coil 200-239 | M200-M239 | PC sets 1, PLC resets to 0 |
+| Pulse length, ejector n (ms) | holding register 1000-1039 | D1000-D1039 | PC, once at start and when the pulse is changed |
+| Longest allowed pulse (ms) | holding register 1100 | D1100 (500) | owner, in the PLC |
+| Heartbeat | coil 250 | M250 | PC toggles every 100 ms |
+| Heartbeat time-out (ms) | holding register 1101 | D1101 (500) | owner, in the PLC |
+| ALL-OFF | coil 251 | M251 | PC sets 1, PLC resets |
+| Pulse running (optional status) | coil 300-339 | M300-M339 | PLC |
+
+Ladder logic (IEC 61131-3 ST, one block per ejector n = 0..39; adapt the syntax to the PLC software; the existing M100-M139 -> output mapping stays):
+
+```
+// once: heartbeat watchdog
+WD(IN := NOT (M250 changed), PT := D1101 ms);     // restarted by every toggle of M250
+PC_OK := NOT WD.Q;
+
+FOR n := 0 TO 39 DO
+    preset := LIMIT(5, D[1000 + n], D1100);                    // ms, never longer than D1100
+    trig   := M[200 + n] AND PC_OK;
+    IF M[200 + n] THEN M[200 + n] := FALSE; END_IF;            // the PLC consumes the trigger
+    RUN[n] := (RUN[n] OR trig) AND NOT T[n].Q AND PC_OK AND NOT M251;
+    T[n](IN := RUN[n] AND NOT trig, PT := preset ms);          // a trigger during a pulse: IN low for one scan = timer restarts = one longer pulse
+    M[100 + n] := RUN[n];                                      // the valve request (existing mapping to the output)
+    M[300 + n] := RUN[n];
+END_FOR
+M251 := FALSE;                                                 // reset after one scan
+```
+
+IMPORTANT: the existing ladder has a timer that auto-resets M100-M139 (see 13.1). It must be removed or moved behind this block, or it will cut
+pulses longer than its own time. Please send me that part of the ladder before this is built.
+
+PC-side change (new engine `plc_pulse`, a subclass of the image engine, same `fire()` / timing rows):
+
+* at start and whenever a pulse length changes: one FC16 writes D1000-D1039 (from `pulses_ms`); START refuses to run if the read-back differs;
+* when a pulse is due: its bit in the TRIGGER image (coil 200+) is set and sent in one FC15; the sender then reads the trigger block (one FC01) every
+  10 ms while a trigger is pending: bit 0 = the PLC took it (`consumed_ms` in the log); still 1 after 100 ms = `TRIGGER_NOT_CONSUMED` (logged, bit cleared, counted);
+* no refresh, no OFF write, no pulse timer on the PC; overlapping pulses are merged by the PLC;
+* M250 toggled every 100 ms by the sender; ALL-OFF = M251 at STOP, exit and reconnect;
+* `fire_timing_*.csv` keeps due, image, frame sent, reply, `consumed_ms`; `on_actual_ms` is no longer measurable on the PC (optional: read M300+ at 10 ms).
+
+Risks: the PLC scan time adds to the start error (ask the PLC program for its scan time); the PC and PLC pulse registers must agree (read-back at START);
+a PLC program change is needed and has to be tested with the valves disconnected first.

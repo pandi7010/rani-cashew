@@ -36,6 +36,7 @@ import preprocess
 import flow_geometry as fg
 from class_registry import ClassRegistry, normalize_name
 from camera_backends import CameraThread, CameraSettings, FlatField
+from relay_image_output import ImageRelayOutput
 from relay_output import RelayOutput, FIRST_EJECTOR, LAST_EJECTOR, REJECT_RELAY, RESULT_TEXT
 import copy
 from collections import OrderedDict
@@ -446,6 +447,10 @@ class SharedState:
         self.timing_reference = {}                              # {"1": {"speed_mm_s", "measured_px_ms", "saved", "samples"}, "2": ...}
         self.offset_mm = [0.0] * NUM_ACTUATORS                  # fine tuning per ejector, + = fires later
         self.valve_response_ms = 0.0                            # one value for all ejectors: solenoid opening + air travel
+        # How the ejector coils are driven (read at start, change the file and restart): "image" = relay_image_output.py (one sender thread,
+        # one FC15 with the whole coil image, the fire path never waits for Modbus), "legacy" = relay_output.py (one blocking write per coil).
+        self.relay_engine = "image"
+        self.relay_keepalive_ms = 50                            # image engine: the image is sent again this often while a valve is ON
         
         self.mapping_by_act: Dict[int, List[str]] = {i: [] for i in range(1, NUM_ACTUATORS + 1)}
         self.mapping_t1: Dict[str, int] = {}
@@ -814,6 +819,8 @@ class SharedState:
                 offsets = timing.get("offset_mm", {})
                 self.offset_mm = [float(offsets.get(str(i), 0.0)) for i in range(1, NUM_ACTUATORS + 1)]
                 self.valve_response_ms = float(timing.get("valve_response_ms", 0.0) or 0.0)
+                self.relay_engine = "legacy" if str(cfg.get("relay_engine", "image")).lower() == "legacy" else "image"
+                self.relay_keepalive_ms = min(1000, max(20, int(cfg.get("relay_keepalive_ms", 50) or 50)))
                 self.timing_reference = {str(k): dict(v) for k, v in (timing.get("reference") or {}).items()}
                 self.timing_mode = timing.get("mode", belt_timing.MODE_DELAYS)
                 if self.timing_mode not in (belt_timing.MODE_DISTANCE, belt_timing.MODE_DELAYS):
@@ -881,6 +888,7 @@ class SharedState:
                     "delays_ms": {str(i+1): self.delays_ms[i] for i in range(NUM_ACTUATORS)},
                     "common_pulse_ms": self.common_pulse_ms,
                     "pulses_ms": {str(i+1): self.pulses_ms[i] for i in range(NUM_ACTUATORS)},
+                    "relay_engine": self.relay_engine, "relay_keepalive_ms": self.relay_keepalive_ms,
                     "timing": {"mode": self.timing_mode, "reference": self.timing_reference, "valve_response_ms": self.valve_response_ms,
                                "offset_mm": {str(i+1): self.offset_mm[i] for i in range(NUM_ACTUATORS)}},
                     "mapping": {str(k): v for k,v in self.mapping_by_act.items()},
@@ -2429,7 +2437,13 @@ class App(tk.Tk):
         self.camera_thread = CameraThread(self.camera_queue, self.stop_event, self.shared_state.camera_settings, self.flat_field)
         # Every relay pulse of the grader goes through this object (relays 1-40 only, dry-run, master switch).
         # RUNNING = grading fires the valves; STOPPED = only the manual buttons do (relay_output.py enforces both).
-        self.relay_output = RelayOutput(self.controller, is_running=lambda: self.shared_state.phase == "RUNNING")
+        if self.shared_state.relay_engine == "legacy":
+            self.relay_output = RelayOutput(self.controller, is_running=lambda: self.shared_state.phase == "RUNNING")
+        else:
+            self.relay_output = ImageRelayOutput(self.controller, is_running=lambda: self.shared_state.phase == "RUNNING",
+                                                 keepalive_s=self.shared_state.relay_keepalive_ms / 1000.0)
+        log.info("Ejector output engine: %s%s", getattr(self.relay_output, "ENGINE", "legacy"),
+                 f" (keep-alive {self.shared_state.relay_keepalive_ms} ms)" if self.shared_state.relay_engine != "legacy" else "")
         self.relay_output.manual_log_dir = app_paths.LOGS_DIR     # every manual fire is logged
         # Automatic ejector check (tool window): only through relay_output, only when STOPPED with the conveyor OFF.
         self.ejector_check = ejector_check.EjectorCheck(self.relay_output, log_dir=app_paths.LOGS_DIR, safe_to_run=self._ejector_check_blocked)
@@ -3263,7 +3277,8 @@ class App(tk.Tk):
             "camera_state": f"{cam.state},  {cam.fps:.0f} fps",
             "plc": f"Inovance PLC, Modbus TCP {getattr(self.controller, 'plc_ip', '?')}:{getattr(self.controller, 'plc_port', '?')}, coils M100-M139",
             "plc_state": "ONLINE" if self.controller.is_connected() else "OFFLINE",
-            "ejectors": "40 (ROI 1: 1-20, ROI 2: 21-40); 1 and 21 are the reject ejectors; M140 conveyor and M141 feeder are never used as ejectors",
+            "ejectors": "40 (ROI 1: 1-20, ROI 2: 21-40); 1 and 21 are the reject ejectors; M140 conveyor and M141 feeder are never used as ejectors;  "
+                        f"output engine: {getattr(self.relay_output, 'ENGINE', 'legacy')}",
             "timing": (f"DISTANCE: (distance + offset) / measured belt speed - pulse / 2 - late - valve response ({ss.valve_response_ms:g} ms);  pulse {ss.common_pulse_ms} ms"
                        if ss.timing_mode == belt_timing.MODE_DISTANCE else
                        f"OLD ms: hand-tuned delays;  speed {ss.conveyor_speed_mm_s:g} mm/s for RECALCULATE, pulse {ss.common_pulse_ms} ms (Pneumatic page)"),

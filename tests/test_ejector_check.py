@@ -16,6 +16,20 @@ class FakeDriver:
     def __init__(self, plc):
         self.plc = plc
 
+    def write_coils(self, start, states):
+        """FC15 (the image engine): changed bits are recorded like single coil writes; a write outside the ejector addresses is forbidden."""
+        plc = self.plc
+        if not plc.connected_flag:
+            return False
+        relay_of = {plc.get_relay_address(r): r for r in range(1, 41)}
+        for i, state in enumerate(states):
+            relay = relay_of.get(start + i)
+            if relay is None:
+                plc.forbidden.append(("write_coils outside the ejectors", (start + i,)))
+            elif plc.coils.get(start + i, False) != bool(state):
+                plc._write_relay(relay, bool(state))
+        return True
+
     def read_coils(self, address, count):
         self.plc.reads.append(address)
         if not self.plc.connected_flag or address in self.plc.unreadable:
