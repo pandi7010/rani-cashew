@@ -4,6 +4,31 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (34): Second W320 ejector "W320 (1)" (proposal NOT applied)
+
+**Today's W320 pulses** (actual pulse times in grader.log, 15:17 to 19:47):
+
+| lane | W320 pulses | within 200 ms of the previous W320 | within 300 ms | BUSY at today's 200 ms pulse (window 250 ms) |
+|---|---|---|---|---|
+| 1 (A12) | 2186 | 175 (8.0 %) | 356 (16.3 %) | 244 (11.2 %) to A14 |
+| 2 (A32) | 1853 | 114 (6.2 %) | 271 (14.6 %) | 182 (9.8 %) to A34 |
+
+**Before it can be used**
+- A14 / A34 carry SW, SW180, SW210, SW240, SW320, SW450 now. Colour split is off, so they never fired today. Put only W320 (1) on them; the SW names are then
+  without an ejector (reject) if colour split is switched on later.
+- Delays: A12 5180 / A14 5945 ms (+765), A32 5130 / A34 6000 ms (+870). The two lanes differ by 105 ms: check A14 and A34 on real cashews first.
+
+**Proposal `proposals/p12_second_w320_ejector.patch`** (applies after p10)
+- "W320 (1)" is a mapping name; the owner gives it to A14 (mirrored to A34) in the ejector picker. No ejector number in the code. Not mapped = as today.
+- Colour Size > SIZE GRADES: row W320 (1) with its ejectors, mode BUSY (default) / ALTERNATE / LENGTH SPLIT, split length. Saved with SAVE COLOUR & SIZE.
+- Warning on both pages when that ejector also carries another name. Log: grade W320, the ejector used. WW only (not SW320).
+- BUSY compares planned pulse start times of A12 / A32; if the second is also busy it is still used.
+- Fires per ejector: the Pneumatic page already has the FIRES column. No change.
+
+Tested on a copy: new tests 4, class rules 4, mapping 13, colour size 11, all OK. NOT tested: full suite, self-test, the pages, machine.
+
+---
+
 ## 2026-12-08 (33): p10 approved with changes (waiting for STOPPED); W320 / W450 boundary and ROI length offset
 
 **p10, updated, NOT yet applied** (grader RUNNING): old confidences carried into the per-class table on the first start (TESTA SMALL 0.90, others 0.50; a frame below
