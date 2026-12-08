@@ -4,6 +4,52 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (29): Ejectors fired on a stopped belt (analysis + proposals, NOT applied)
+
+The program was still the one started at 17:39 (no fix 1 / fix 2; p3 is not applied and played no part).
+
+### What fired (7 pulses, two STARTs on a standing belt; all decided after the belt had stopped, within 0.5 s of START)
+
+| START (first sighting) | Cashew -> ejector (pulse reported) |
+|---|---|
+| 18:15:24.0 | R2-002036 -> A21, R1-001895 -> A01, R1-001891 -> A01 (18:15:25), R1-001890 -> A12 W320 (18:15:29.8) |
+| 18:18:24.7 | R2-002045 -> A21, R2-002041 -> A21 (18:18:26), R2-002042 -> A31 W240 (18:18:30) |
+
+Of your hand-placed list only R2-002045 fired. R1-001898..901 and R2-002043/44/47/49 have no log row; R2-002046 / 048 were LOST, not fired.
+
+**Why:** the tracker keeps the belt speed across STOP (`lane_tracker.py:98`). On the first frames it expects every cashew to have moved on, matches a track to the next lying
+cashew about 470 px away (R1-001890: x 1149 -> 677), and coasts unmatched tracks forward at that speed until they are "past the line". A track seen 1-2 times is then
+decided as too_few_frames -> reject. Not hand motion: the boxes do not move. Reproduced with the real tracker; without a remembered speed nothing crosses.
+
+### Stopped belt, alarm
+
+- Detection: only from cashews: every track seen 5+ times slower than 10 % of the lane speed (`lane_tracker.py:258`). With an empty ROI the program cannot know. It reads no VFD or encoder.
+- Pending pulses: NOT held or cancelled. `cashew_cnn_grader.py:3398` only writes their IDs into the alarm; they fire anyway.
+- SAFETY FAULT = any alarm (camera, PLC, this list, disk). This one clears only with ACKNOWLEDGE; STOP / START do not clear it.
+
+### Slow fps, and memory (urgent)
+
+Every undecided cashew is classified (features + CNN) in every frame with no limit: 8 standing cashews = CNN 18 ms + features 9 ms per frame, 16-20 fps. And each frame's picture
+is kept (`cashew_cnn_grader.py`, `det.data["crop_img"]`): the grader grew to 7.4 GB (3.7 GB free) while they lay there. STOP frees the tracks; restart the program to get the memory back.
+A full moving belt is also 19-27 fps; a cap does not change that.
+
+### Proposals (apply in this order)
+
+1. `p6_cap_views.patch`: at most 40 views per cashew (trial maximum 23, 3,611 cashews). Ends the memory growth and the fps drop on a standing belt.
+2. `p7_no_fire_on_standing.patch`: belt motion from box positions in successive frames, without track IDs. Nothing is decided until a box was seen moving, nor when its last
+   two sightings are not forward. Changes the old STUCK rule: a hung cashew is no longer fired.
+3. `p8_hold_pulses.patch`: belt seen stopped -> waiting pulses held up to `grading.rules.belt_hold_s` and resumed, then cancelled and listed. Default 0 = cancel at once.
+
+**Limits of p8:** a belt that stops with fewer than two cashews in the ROIs is not noticed, so "never fire on a stopped belt" needs a real signal (VFD run contact or encoder to
+the PLC). A held pulse resumes at the wrong place by about the VFD's ramp-down and ramp-up travel; I advise 0 until there is such a signal.
+
+**p3 (decide after exit) must not be applied before p7**, and then needs the same check: as written it would fire these ghost tracks.
+
+Tested after the grader left RUNNING: p6-p8 together on a copy, 294 tests OK (1 skipped there), motion check on made-up positions (lying: STOPPED / UNKNOWN, moving: MOVING).
+Not tested: new unit tests for p6-p8 (to be written when applied), self-test, machine. A 1 s tracker reproduction ran while the grader was RUNNING.
+
+---
+
 ## 2026-12-08 (28): W320 in the W450 bin, and what reaches the front (analysis + proposals, NOT applied)
 
 Data: trial from 17:50 (3,924 log rows, 3,460 fires, all SENT; CANCELLED 0, DROPPED 0). **The program had not been restarted (started 17:39): fix 1 and fix 2 were not active.**

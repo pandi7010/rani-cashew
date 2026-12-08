@@ -1,0 +1,127 @@
+diff --git a/cashew_cnn_grader.py b/cashew_cnn_grader.py
+index a6f0973..e54f1c3 100644
+--- a/cashew_cnn_grader.py
++++ b/cashew_cnn_grader.py
+@@ -1470,8 +1470,10 @@ class ProcessingThread(threading.Thread):
+             pt = self.perf.lap("tracker", pt)
+             located[rid] = (detections, tracks, tracker)
+         first = rois[0][0] if rois else 1
++        was = self.belt_motion.state
+         self.belt_motion.update({rid: [(d.cx, d.cy) for d in located[rid][0] if not d.weak] for rid, _ in rois},
+                                 t_ms, flow, self._belt_px_ms(first))
++        self._belt_stand(was, self.belt_motion.state, grading)
+         # Pass 2: view / colour / size features and the CNN class, in one go for both ROIs, and only for the boxes of
+         # cashews that still have to be decided (not for faint boxes without a cashew, not after the decision).
+         every = [det for rid, _ in rois for det in located[rid][0]]
+@@ -2119,6 +2121,19 @@ class ProcessingThread(threading.Thread):
+         mm_s = float(getattr(self.shared_state, "conveyor_speed_mm_s", 0.0) or 0.0)
+         return mm_s * px_per_mm_of(getattr(self, "_live_size_cfg", None) or {}, rid) / 1000.0
+ 
++    def _belt_stand(self, was, now, grading):
++        """The belt stopped or moves again: hold / resume the waiting pulses and list them for the alarm."""
++        if now == belt_motion.STOPPED and was != now:
++            limit = float(grading.get("rules", {}).get("belt_hold_s", 0.0))
++            concerned = self.controller.hold(limit)
++            log.warning("[BELT] stopped: %d waiting pulse(s) %s", len(concerned), f"held up to {limit:g} s" if limit > 0 else "cancelled")
++            with self.shared_state.lock:
++                for relay, source in concerned:
++                    self.shared_state.missed_rejects.append(f"{source.split(' ')[0]} (R{relay})")
++        elif was == belt_motion.STOPPED and now == belt_motion.MOVING:
++            log.warning("[BELT] moving again")
++            self.controller.resume()
++
+     def _may_decide(self, trk, flow) -> bool:
+         """Nothing that stands or goes backwards is decided or fired: the belt must have been seen moving, and the
+         last two real sightings of this cashew (when it has two) must be forward."""
+diff --git a/relay_image_output.py b/relay_image_output.py
+index 57cb1a8..a5f433a 100644
+--- a/relay_image_output.py
++++ b/relay_image_output.py
+@@ -70,6 +70,7 @@ class ImageRelayOutput(RelayOutput):
+         self._sends = deque(maxlen=4000)
+         self.send_count = self.send_errors = self.reconnects = self.dropped_total = 0
+         self.not_sent[ro.DROPPED] = 0
++        self._held = None               # (since, limit in s) while the belt stands: grading pulses wait
+         self._wake = threading.Event()
+         self._sender = None
+         if start_thread:
+@@ -136,6 +137,11 @@ class ImageRelayOutput(RelayOutput):
+     def step(self):
+         """Start the pulses that are due (set their bit in the image) and clear the bits of finished ones. Instant."""
+         now = self._mono()
++        if self._held is not None:
++            if now - self._held[0] > self._held[1]:
++                self.cancel_pending()
++            else:
++                return
+         with self._lock:
+             due = []
+             while self._queue and self._queue[0][0] <= now:
+@@ -161,6 +167,39 @@ class ImageRelayOutput(RelayOutput):
+         if woke:
+             self._wake.set()
+ 
++    def hold(self, limit_s):
++        """The belt stands: no pulse opens. limit_s > 0: they wait that long with their remaining time frozen, then are
++        cancelled; 0: cancelled at once. An open valve is closed. Returns [(relay, source)] of the pulses concerned."""
++        with self._lock:
++            concerned = [(p["relay"], p["source"]) for _, _, p in self._queue if not p["manual"]]
++        if limit_s <= 0:
++            self.cancel_pending()
++            return concerned
++        with self._lock:
++            for pulse in list(self._active.values()):
++                for p in self._chain(pulse):
++                    self._record(p["relay"], p["delay_ms"], p["pulse_ms"], ro.CANCELLED, p["source"])
++            self._active.clear()
++            if any(self._image.values()):
++                for relay in self._image:
++                    self._image[relay] = False
++                self._version += 1
++            self._held = (self._mono(), float(limit_s))
++        self._wake.set()
++        return concerned
++
++    def resume(self):
++        """The belt moves again: every waiting pulse is put back by the time it stood."""
++        with self._lock:
++            if self._held is None:
++                return
++            stood = self._mono() - self._held[0]
++            self._held = None
++            self._queue = [(due + stood, n, p) for due, n, p in self._queue]
++            for due, _, p in self._queue:
++                p["due_mono"] = due
++            heapq.heapify(self._queue)
++
+     def _start(self, pulse, now):
+         """The pulse is due: its ON goes into the image (or joins the pulse that is already ON on this ejector). True = image changed."""
+         relay = pulse["relay"]
+@@ -392,6 +431,7 @@ class ImageRelayOutput(RelayOutput):
+         """STOP: forget every waiting pulse and clear every bit at once; the sender then sends the empty image. Returns the number cancelled."""
+         with self._lock:
+             waiting, self._queue = [p for _, _, p in self._queue], []
++            self._held = None
+             active = []
+             for pulse in list(self._active.values()):
+                 active += self._chain(pulse)
+diff --git a/relay_output.py b/relay_output.py
+index 7ef13fc..4fb048c 100644
+--- a/relay_output.py
++++ b/relay_output.py
+@@ -108,6 +108,15 @@ class RelayOutput:
+         with self._lock:
+             return sorted((start, p["relay"], p["source"]) for start, _, p in self._queue)
+ 
++    def hold(self, limit_s):
++        """Legacy engine: no freezing, the waiting pulses are cancelled. Returns [(relay, source)]."""
++        concerned = [(relay, source) for _, relay, source in self.pending()]
++        self.cancel_pending()
++        return concerned
++
++    def resume(self):
++        pass
++
+     def busy(self) -> bool:
+         with self._lock:
+             return bool(self._queue or self._active)

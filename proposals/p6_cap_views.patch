@@ -1,0 +1,33 @@
+diff --git a/cashew_cnn_grader.py b/cashew_cnn_grader.py
+index 983b359..dd54557 100644
+--- a/cashew_cnn_grader.py
++++ b/cashew_cnn_grader.py
+@@ -1390,6 +1390,7 @@ class ProcessingThread(threading.Thread):
+             else:
+                 cv2.line(frame, (roi[0], int(pos)), (roi[2], int(pos)), LINE_COLOR, thickness)
+ 
++    MAX_VIEWS = 40
+     DISPLAY_FPS = 15.0          # screen pictures per second while RUNNING (grading uses every frame)
+     WORKERS = 4                 # threads for masks / features / CNN crops of the cashews of one frame
+ 
+@@ -1468,7 +1469,10 @@ class ProcessingThread(threading.Thread):
+         # Pass 2: view / colour / size features and the CNN class, in one go for both ROIs, and only for the boxes of
+         # cashews that still have to be decided (not for faint boxes without a cashew, not after the decision).
+         every = [det for rid, _ in rois for det in located[rid][0]]
+-        self._finish_detections(clean_frame, [d for d in every if d.track is not None and not d.track.decided], state)
++        # At most MAX_VIEWS pictures per cashew: one that stands or hangs in the ROI must not be classified (and its
++        # pictures kept in memory) for ever. A cashew on the moving belt is seen far less often than this.
++        self._finish_detections(clean_frame, [d for d in every if d.track is not None and not d.track.decided
++                                              and len(d.track.frames) < self.MAX_VIEWS], state)
+         for det in every:
+             det.data.pop("_seg", None)
+         pt = self.perf.start()
+@@ -1480,7 +1484,7 @@ class ProcessingThread(threading.Thread):
+                     continue
+                 if crop is not None and not det.track.decided:
+                     self.capture.note_view(det.track.id, crop, decision.canonical(det.data["cnn"]), det.data["cnn_conf"])
+-                if not det.track.decided:
++                if not det.track.decided and len(det.track.frames) < self.MAX_VIEWS:
+                     bx1, by1, bx2, by2 = det.data["box"]
+                     crop_box = clean_frame[max(0, by1):by2, max(0, bx1):bx2]
+                     if crop_box.size > 0:
