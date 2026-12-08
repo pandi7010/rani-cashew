@@ -1,0 +1,33 @@
+diff --git a/cashew_cnn_grader.py b/cashew_cnn_grader.py
+index e3e5e15..170c84b 100644
+--- a/cashew_cnn_grader.py
++++ b/cashew_cnn_grader.py
+@@ -5193,6 +5193,9 @@ except Exception as e:
+             self.video_label.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
+ 
+     def _set_phase(self, phase):
++        if self.shared_state.phase == "RUNNING":      # DRAW / SET LINE used to end RUNNING without a word
++            messagebox.showwarning("Stop first", "Press STOP before changing the ROI or the Decision line.")
++            return
+         with self.shared_state.lock:
+             self.shared_state.phase = phase
+ 
+@@ -6320,7 +6323,9 @@ except Exception as e:
+         ph = self.shared_state.get_processing_state()["phase"]
+         if ph == "RUNNING":
+             self.shared_state.phase = "READY"
+-            self.relay_output.cancel_pending()      # STOPPED: nothing fires from grading, also not what was still waiting
++            cancelled = self.relay_output.cancel_pending()      # STOPPED: nothing fires from grading, also not what was still waiting
++            log.warning("STATE: RUNNING -> STOPPED by the START/STOP button (pointer at %s), %d waiting pulse(s) cancelled",
++                        self.winfo_pointerxy(), cancelled)
+         elif ph == "READY" and self.ejector_check.busy():
+             messagebox.showwarning("Ejector check", "The ejector check is running. Stop it first.")
+         elif ph == "READY" and getattr(self, "is_training", False):
+@@ -6330,6 +6335,7 @@ except Exception as e:
+             st = self.shared_state.get_processing_state()
+             if st["roi1"] and st["roi2"] and st["line_pos"] is not None and st["line_pos2"] is not None:
+                 self.shared_state.phase = "RUNNING"
++                log.warning("STATE: STOPPED -> RUNNING by the START/STOP button (pointer at %s)", self.winfo_pointerxy())
+             else:
+                 messagebox.showwarning("Incomplete", "Please draw ROI1, ROI2 and set the Decision Line (of both ROIs when they are not linked) in Vision Setup.")
+ 

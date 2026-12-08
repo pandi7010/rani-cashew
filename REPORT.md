@@ -4,6 +4,63 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (25): Unexpected STOPPED, and cashews lost at the ROI edges (analysis + proposed patches, NOT applied)
+
+### Problem 1: STATE STOPPED
+
+Three stops: **17:16:53, 17:27:30, 17:29:14**. All came through the START/STOP button handler (`cashew_cnn_grader.py:6319-6323`, only caller: the
+Home button, `:3455`). RUNNING again at 17:17:21, 17:27:59 and before 17:29:29 (only that button can start too).
+
+Evidence:
+- `belt_speed_runs.csv` "stop" rows: 17:16:53 (run 1905 s), 17:27:30 (609 s), 17:29:14 (76 s).
+- `fire_timing`: 4 CANCELLED rows at 17:16:53.133 and 4 at 17:27:30.189, same millisecond, due times still in the future = `cancel_pending()`.
+  Its other callers are ruled out: `:3340` would log "STOP: n waiting ..." (absent), ALL RELAYS OFF would be in `manual_fire` (absent), exit (program kept running).
+- `grader.log` has no traceback, no PLC error, no reconnect, no camera loss in 17:15-17:34. "AI 0.0 fps" at 17:17:21 / 17:27:59 is the first LOOP line after a START.
+- The log can NOT say who or what clicked (a hand, a stray touch, a second mouse): a button STOP is not logged at all. At 17:16:26 settings were being edited on screen.
+- After 17:28:25 no cashew was detected (only NOISE rows), also while RUNNING again until 17:33:29.
+- The PC itself went off after 17:33:29 with no shutdown sequence in the system journal (power cut or power button); boot 17:39.
+
+Can the image engine stop the machine? **No.** It gets a read-only `is_running` (`:2443`). Only four places write the state: the button, DRAW / SET LINE on
+Vision ROI (`:5197`), the mouse handlers of ROI drawing, and program start. A PLC write error drops the pulse, reconnects, sends ALL-OFF; grading goes on.
+CANCELLED 8 (both groups = STOP), DROPPED 0, reconnects 0.
+
+Before today (legacy engine): cannot be told, because button stops were never logged (logs back to 2026-10-08). One non-button stop is logged: 2026-11-06 14:56:32.
+
+Proposal `proposals/p1_state_logging.patch`: log every START / STOP with the pointer position; DRAW / SET LINE refused while RUNNING (today they end RUNNING silently).
+It does not prevent a click on STOP. STOP stays one click.
+
+### Problem 2: cashews at the lane edges
+
+Rule: a box within 2 px of the ROI edge is `edge_cut` (`:1546`, `segmentation.py:62`): no features (`:1584`), no vote (`:1707`). A cashew riding a lane side is cut in
+every frame, so it ends as BACKGROUND, not fired (`:2072`), or `UNDEF too_few_frames` -> reject ejector (`decision.py:227`).
+
+Today from 16:45 (712 tracks):
+
+| Result | Count | At a lane edge |
+|---|---|---|
+| UNDEF too_few_frames (to reject ejector) | 14 | all (12 at ROI2 bottom) |
+| BACKGROUND at the line (not fired, real moving cashews) | 7 | all (6 at ROI2 bottom) |
+| BACKGROUND ended early | 42 | none looks like a real cashew |
+| NOISE too small | 86 | none |
+| NOISE other / MERGED | 6 / 5 | - |
+| LOST | 9 | none |
+
+Separate open point: 64 of the 86 NOISE rows are ROI1, YOLO "REJECTION", box about 18 x 15 mm but mask only about 3 x 2 mm; they went on after the cashews ended.
+Probably a mark on that belt; please look. (A very dark kernel would also give a tiny mask.)
+
+Proposal `proposals/p2_edge_partial.patch`: a box over a lane SIDE only (not entry / exit) is still decided when the cut along that edge is at most
+`edge_max_contact` = 0.78 of the cashew's length (synthetic shapes: about 91 % visible at the picture border, 87 % at an ROI edge inside the picture).
+Size comes from full frames only; none: from the partial ones and the log says SIZE_FROM_PARTIAL. Partial views are not saved for training.
+
+Widening the ROI: not possible where it matters. ROI2 bottom is the edge of the camera picture (0 mm left); ROI1 top has 1.5 mm. Alternative: move the camera (or the
+guide) so both lanes sit about 5 mm (48 px) higher in the picture, then redraw both ROIs (ROI1 top to 0). 5 mm is an estimate (edge cashews are on average only about 1 mm
+short). Same camera height = same px/mm and delays. Check ROI1's upper side in the preview afterwards.
+
+Tested: patches on a scratch copy of the code, ast, 281 tests OK (1 skipped there), both apply cleanly to this tree. Not tested: self-test with the patches, real cashews.
+Also found: the unit tests write into the real `logs/grader.log` (e.g. 17:40:58-17:41:30 today are test lines, not the machine). Not fixed yet.
+
+---
+
 ## 2026-12-08 (24): A unit test overwrote pneumatic_config.json (fixed, values restored)
 
 - Cause: `tests/test_belt_timing.py` (reference speed test, commit 1a8468e) called `set_reference_speed()`, which saves to the REAL
