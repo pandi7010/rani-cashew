@@ -4,6 +4,62 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (32): TESTA SMALL: allowance, confidence and the NECK vote (proposal NOT applied)
+
+**Read-only findings**
+1. DEFECT ALLOWANCE (MM) is **not used**. Loaded and saved only (`cashew_cnn_grader.py:836, 898, 965, 4046-4063`). Only the old V2 copy used it (`v2_snapshot/...:1520`).
+2. **No defect size is measured or logged.** YOLO boxes the whole cashew, so there is no defect box. The `length_px` etc. in the logs are the cashew's.
+3. CONFIDENCE THRESHOLDS **is used**, the label is wrong: `:1667-1668`, `:1717`. A frame below its class value gives no vote at all. TESTA SMALL = 90 does drop frames
+   (about 3 in 4 at 19:00); a cashew still goes to TESTA SMALL with 2 frames of 90 % or more.
+4. NECK vote 2 -> 1 **changes nothing**: no view limits are set, so no frame is ever NECK (87,255 of 87,255 frames today are OTHER).
+5. TESTA SMALL was PASS until 18:12:10 today (`logs/settings_changes.log`), FIRE since then.
+
+Logged today: TESTA SMALL 98 cashews (all fired, up to the time of reading), voting frames 2 in 36, 3+ in 62, none by a single frame; TESTA 387, 2 in 40, 3+ in 347.
+Frame confidence p10 / p25 / p50 / p75: TESTA SMALL 0.65 / 0.80 / 0.89 / 0.92, TESTA 0.71 / 0.83 / 0.89 / 0.91.
+
+**Replay A: all of today as if TESTA SMALL had been FIRE, confidence 50 %: 796 of 5,503 cashews would be TESTA SMALL.**
+
+| change | stays TESTA SMALL | GOOD | reject A01 / A21 | other class |
+|---|---|---|---|---|
+| NECK vote 1 | 796 | 0 | 0 | 0 |
+| class value 90 (set now) | 252 | 464 | 44 | 36 |
+| 0.5 in 3 frames | 542 | 228 | 16 | 10 |
+| 0.7 in 2 frames | 626 | 151 | 11 | 8 |
+| C: 0.7 in 3 frames | 404 | 339 | 30 | 23 |
+| 0.9 in 3 frames | 150 | 550 | 54 | 42 |
+| TESTA SMALL = PASS | 0 | 740 | 7 | 49 |
+
+"reject": no longer TESTA SMALL, but fewer than 3 GOOD frames.
+
+**Replay B: 103 TESTA SMALL cashews that have a saved picture** (defect size from that ONE picture):
+
+| change | stays TESTA SMALL | GOOD | reject | other |
+|---|---|---|---|---|
+| NECK vote 1 | 103 | 0 | 0 | 0 |
+| A: allow 5 mm | 16 | 83 | 0 | 4 |
+| A: allow 3 mm | 56 | 44 | 0 | 3 |
+| C: 0.7 in 3 frames | 70 | 29 | 1 | 3 |
+| A + C | 9 | 88 | 1 | 5 |
+
+The patch takes the LARGEST size over all TESTA SMALL frames, so A will pass fewer than shown here.
+
+**Prototype size measurement** (`reports/testa_size_20261208.jpg`): median 3.1 mm on TESTA SMALL pictures, 7.8 mm on TESTA, 1.8 mm on W320 good ones (87 each).
+It is colour only and rough: pits and shadow count as skin, skin only on the rim (outer 8 px) is missed, two nearby patches count separately.
+Checked by eye on 12 TESTA SMALL pictures only. It is not checked against a ruler.
+
+**Proposal `proposals/p10_class_rules_allowance.patch`**
+- GRADING RULES page: PER-CLASS RULES (confidence, frames, allow mm). UPW, OIL, PKW1, PKW2, TESTA cannot have own values. All empty = global values.
+- Allow mm only for skin classes (only skin can be measured). Applies only to a plain "defect seen"; a PKW frame next to skin still gives PKW.
+- Not measurable -> the cashew stays in its class.
+- Old CONFIDENCE THRESHOLDS and DEFECT ALLOWANCE cards and the old per-class filter removed. **The 90 stops applying; nothing is carried over.**
+- `defect_mm` column in the cashew CSV and "(3.1mm)" on the screen label; every changed decision is noted (CLASS_RULE / ALLOWANCE) in the `shadow` column and grader.log.
+- Cost: 3.7 ms per picture of a skin-class frame on this PC (measured while the grader ran).
+- p9 (area grading) touches the same CSV lines: whichever is applied second needs a small rebase.
+
+Tested on a copy: new tests 3, decision 27, pass classes 6, cashew log 4, all OK. NOT tested (grader RUNNING): full suite, self-test, the page itself, machine.
+
+---
+
 ## 2026-12-08 (31): Grading by area: measurements, study tool, proposal (NOT applied)
 
 **What is measured** (`view_features.py`, `measure`): length / width = long / short side of the smallest rotated rectangle around the cashew mask (not an ellipse axis;
