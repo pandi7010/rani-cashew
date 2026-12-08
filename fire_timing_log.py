@@ -27,6 +27,11 @@ Columns
   merged          1 = another pulse of the same ejector was still ON (one longer pulse)
   pending         pulses waiting in the queue when this one was asked for
   progress_px     how far past the line the centroid was at the decision;  belt_px_ms = belt speed used by the program
+  timing_mode     distance | delays_ms (old hand-tuned delay)  | "delays_ms (distance mode failed)"
+  speed_used_mm_s, ratio, raw_ratio, speed_source   belt speed used for this fire (belt_timing.py); raw_ratio = before the +-10 % limit;
+                  speed_source = measured | reference (n=..) | CLAMPED;  clamp_event = 1 when the limit was applied
+  distance_mm, offset_mm, valve_response_ms, late_used_ms   the numbers of the formula; late_used_ms = late_ms (+ comp for a cashew first seen after the line)
+  computed_delay_ms   the formula before it is limited at 0 (negative = the fire was already late);  delay_used_ms = what was handed over
   speed_med_px_ms rolling median of the last 50 measured cashews of this lane (belt_speed.py), speed_med_mm_s the same in mm/s,
                   speed_n how many samples are in it (fewer than 20 = not settled), px_per_mm = calibration used for the mm/s value
 """
@@ -43,7 +48,9 @@ log = logging.getLogger("fire_timing")
 CSV_FIELDS = ["time", "id", "roi", "relay", "label", "result", "t_frame_ms", "t_cross_ms", "t_decide_ms", "age_ms",
               "overshoot_ms", "late_ms", "late_from", "comp_ms", "delay_set_ms", "delay_used_ms", "pulse_set_ms",
               "due_ms", "on_start_ms", "start_error_ms", "on_write_ms", "off_start_ms", "off_write_ms", "on_actual_ms",
-              "refresh_max_ms", "merged", "pending", "progress_px", "belt_px_ms", "speed_med_px_ms", "speed_med_mm_s", "speed_n", "px_per_mm", "error"]
+              "refresh_max_ms", "merged", "pending", "progress_px", "belt_px_ms", "speed_med_px_ms", "speed_med_mm_s", "speed_n", "px_per_mm",
+              "timing_mode", "speed_used_mm_s", "ratio", "raw_ratio", "speed_source", "clamp_event", "distance_mm", "offset_mm",
+              "valve_response_ms", "late_used_ms", "computed_delay_ms", "error"]
 
 
 def decision_times(frame_wall_ms, cross_wall_ms, wall_now_s=None, mono_now_s=None):

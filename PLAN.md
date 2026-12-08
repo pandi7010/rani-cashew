@@ -645,3 +645,75 @@ self-test.
 2. Keep the A10-A16 / A17-A20 patchwork as offsets (exactly today's behaviour), or start from offset 0 (pure geometry at the reference speed) and tune?
 3. Clamp 10 % and N = 50 / minimum 20 as proposed?
 4. A deliberate big speed change (e.g. 300 -> 500 mm/s) is outside the clamp: use the clamp and show the red warning until **Set speed reference** is pressed. OK?
+
+
+### 12.7 Owner's decisions (2026-12-08) and what was built
+
+Decisions: (1) L measured, not estimated. (2) No patchwork: every offset starts at 0 (pure geometry from the vernier distances) and ONE
+global `valve_response_ms` (starts at 0) is subtracted for all ejectors. (3) clamp +-10 %, N = 50, minimum 20 samples. (4) a clamp
+is logged in every fire_timing row (`clamp_event`, `raw_ratio`) and once a minute in grader.log; a red warning on the page until SET SPEED REFERENCE.
+
+    delay_ms = (distance_mm + offset_mm) / (speed_used / 1000) - pulse_ms / 2 - late_ms - valve_response_ms
+
+Differences to 12.3: the stored distance stays `distances_mm` (the vernier spacings, one copy); the line-to-nozzle distance is added up from them
+(shown as LINE). The Pneumatic page shows OPENS (= the formula without late_ms: ms from the line crossing to the valve opening). The reference
+speed per ROI is the speed implied by the farthest hand-tuned delay (A20 / A40) with the measured late, so that ejector keeps its old firing time.
+`tools/migrate_timing.py` shows the table (below) and, with `--apply` and the program closed, writes the `timing` block (mode stays "delays_ms").
+`timing.mode` = "delays_ms" is the old behaviour exactly; `delays_ms` is never written in distance mode.
+
+Table at today's speed (ratio 1), pulse 200 ms, valve_response 0, late 63.6 ms (median of 569 fires of the old build, p10 48.8, p90 80.8):
+
+```
+late_ms = 63.6   from old cashew log 20261208: n=569  p10 48.8  median 63.6  p90 80.8
+ROI 1: reference speed 493.2 mm/s (implied by A20: 4088.7 mm, delay 8127 ms, pulse 200, late 63.6); measured reference 4.5955 px/ms from cashews_20261208.csv, last 50 fires of ROI 1
+ROI 2: reference speed 493.1 mm/s (implied by A40: 4085.0 mm, delay 8120 ms, pulse 200, late 63.6); measured reference 4.5400 px/ms from cashews_20261208.csv, last 50 fires of ROI 2
+
+pulse 200 ms, valve_response 0 ms, all offsets 0, belt at the reference speed (ratio 1)
+new delay = distance / speed - pulse/2 - late - valve_response;   diff = new - old;   mm = diff x speed (+ = the air comes later)
+
+ EJ   from line mm   old delay ms   new delay ms     diff ms     diff mm
+ A01         393.7            737            635        -102       -50.5
+ A02         588.7           1050           1030         -20        -9.8
+ A03         777.7           1505           1413         -92       -45.2
+ A04         972.7           1895           1809         -86       -42.5
+ A05        1169.7           2289           2208         -81       -39.9
+ A06        1363.7           2677           2602         -75       -37.2
+ A07        1558.7           3067           2997         -70       -34.5
+ A08        1752.7           3480           3390         -90       -44.2
+ A09        1947.7           3845           3786         -59       -29.2
+ A10        2143.7           4350           4183        -167       -82.3
+ A11        2335.7           4730           4572        -158       -77.7
+ A12        2531.7           5230           4970        -260      -128.3
+ A13        2726.7           5603           5365        -238      -117.2
+ A14        2920.7           5945           5759        -186       -91.9
+ A15        3114.7           6450           6152        -298      -146.9
+ A16        3310.7           6860           6549        -311      -153.1
+ A17        3505.7           6961           6945         -16        -7.9
+ A18        3699.7           7349           7338         -11        -5.3
+ A19        3894.7           7739           7734          -5        -2.6
+ A20        4088.7           8127           8127          +0        +0.0
+ A21         395.0            740            637        -103       -50.6
+ A22         590.0           1050           1033         -17        -8.5
+ A23         783.0           1505           1424         -81       -39.9
+ A24         976.0           1895           1816         -79       -39.2
+ A25        1171.0           2289           2211         -78       -38.5
+ A26        1366.0           2677           2606         -71       -34.8
+ A27        1561.0           3100           3002         -98       -48.4
+ A28        1756.0           3510           3397        -113       -55.6
+ A29        1949.0           3945           3789        -156       -77.1
+ A30        2144.0           4400           4184        -216      -106.5
+ A31        2339.0           4820           4579        -241      -118.6
+ A32        2534.0           5230           4975        -255      -125.8
+ A33        2726.0           5643           5364        -279      -137.5
+ A34        2918.0           6000           5754        -246      -121.5
+ A35        3114.0           6500           6151        -349      -172.1
+ A36        3309.0           6910           6546        -364      -179.3
+ A37        3504.0           6958           6942         -16        -8.0
+ A38        3696.0           7342           7331         -11        -5.3
+ A39        3892.0           7734           7729          -5        -2.6
+ A40        4085.0           8120           8120          +0        +0.0
+ROI 1: difference -153 .. +0 mm, largest change -153 mm
+ROI 2: difference -179 .. +0 mm, largest change -179 mm
+
+Nothing written (add --apply with the program closed).
+```

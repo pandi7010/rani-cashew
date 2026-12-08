@@ -4,6 +4,32 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (22): Fire timing from distance and measured belt speed (timing.mode switch)
+
+Owner: delays must never be tuned in ms again; no patchwork; one valve response; clamp +-10 %, N = 50 / 20. Built (design in PLAN.md section 12):
+
+- `belt_timing.py` (pure): `belt_speed()` = reference speed x (rolling median now / rolling median saved with the reference), clamp +-10 %,
+  reference speed below 20 samples; `delay_ms = (distance + offset) / speed - pulse/2 - late - valve_response`. Tests: `tests/test_belt_timing.py`.
+- `cashew_cnn_grader.py`: `ProcessingThread.belt_speed(roi)` (the one place an encoder would replace), `_fire_plan` (Fix A: `late_ms` = time since the
+  line crossing on the frame clock), `SharedState` timing block (mode, reference, offset_mm, valve_response_ms), Pneumatic page: FIRE TIMING strip
+  (mode switch DISTANCE / OLD ms, valve response, live speed / ratio / source per ROI, SET SPEED REFERENCE), OFFSET / LINE / OPENS columns.
+- `timing.mode` "delays_ms" = the old behaviour exactly (same delay, same compensation); `delays_ms` and `distances_mm` are never written in
+  distance mode (RECALCULATE and the DIST cascade are off there). Without a reference the program refuses distance mode. Pulse length unchanged.
+- `fire_timing_*.csv`: + timing_mode, speed_used_mm_s, ratio, raw_ratio, speed_source, clamp_event, distance_mm, offset_mm, valve_response_ms,
+  late_used_ms, computed_delay_ms.
+- `tools/migrate_timing.py`: table old / new delay (ms and mm), `--apply` writes the timing block (close the program first, copy of the config kept).
+
+Analysis of the run before this build (the program that was running was still the OLD build, started 14:52, so `fire_timing_*.csv` and
+`belt_speed_runs.csv` do not exist yet): late_ms (decision logged - line crossing, 569 fires): p10 48.8, median 63.6, p90 80.8 ms
+(age 46.4 + overshoot 16.6). Pulses reported together (merged) 7 of 832 = 0.8 %. Belt speed of that run 473 mm/s (ROI 1 475, ROI 2 469).
+Not measured yet (needs the new build): start_error_ms, on_actual_ms, merged % from the new columns.
+
+Tested: ast, 259 unit tests, fake-PLC self-test in DISTANCE mode (fires, rows with the new columns, mode switch both ways, page photos
+02_pneumatic.png / 02b_pneumatic_old_ms.png). Not tested: a real run, real valves. **Restart the program, then run
+`python3 tools/migrate_timing.py` (table), close the program, `--apply`, start, switch to DISTANCE on the Pneumatic page.**
+
+---
+
 ## 2026-12-08 (21): Belt speed in the fire timing log, and logs/belt_speed_runs.csv (measurement only)
 
 Owner: compare the belt speed between restarts. Added to the fire timing log (commit 7f85eac):

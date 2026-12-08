@@ -62,6 +62,7 @@ from lane_tracker import LaneTracker, Detection, crossing_time, track_speed
 from cashew_log import CashewLog
 from fire_timing_log import FireTimingLog, decision_times
 import belt_speed
+import belt_timing
 
 log = app_paths.setup_logging("grader")
 
@@ -439,6 +440,12 @@ class SharedState:
         self.conveyor_speed_mm_s = 300.0
         self.common_pulse_ms = DEFAULT_ON_MS
         self.pulses_ms = [DEFAULT_ON_MS] * NUM_ACTUATORS       # pulse of each ejector (the "set all" value until a row is changed)
+        # Fire timing (belt_timing.py). "delays_ms" = the old hand-tuned delays above (kept untouched as the backup),
+        # "distance" = distance / measured belt speed. The program opens in the mode that was saved.
+        self.timing_mode = belt_timing.MODE_DELAYS
+        self.timing_reference = {}                              # {"1": {"speed_mm_s", "measured_px_ms", "saved", "samples"}, "2": ...}
+        self.offset_mm = [0.0] * NUM_ACTUATORS                  # fine tuning per ejector, + = fires later
+        self.valve_response_ms = 0.0                            # one value for all ejectors: solenoid opening + air travel
         
         self.mapping_by_act: Dict[int, List[str]] = {i: [] for i in range(1, NUM_ACTUATORS + 1)}
         self.mapping_t1: Dict[str, int] = {}
@@ -661,6 +668,40 @@ class SharedState:
         with self.lock: self.delays_ms[act_id-1] = delay_ms
         self.save_to_config(CFG_PATH)
 
+    # ── fire timing (belt_timing.py) ──
+    def timing_snapshot(self):
+        """Copy of the fire timing settings, taken under the lock: mode, reference, offsets, valve response, line distances."""
+        with self.lock:
+            spacing = {i + 1: self.distances_mm[i] for i in range(NUM_ACTUATORS)}
+            return {"mode": self.timing_mode, "reference": copy.deepcopy(self.timing_reference), "offset_mm": list(self.offset_mm),
+                    "valve_response_ms": self.valve_response_ms, "line_distances": belt_timing.line_distances(spacing)}
+
+    def set_timing_mode(self, mode: str) -> str:
+        """Switch between "distance" and "delays_ms". "distance" needs a speed reference for both lanes. Returns "" or the reason."""
+        if mode not in (belt_timing.MODE_DISTANCE, belt_timing.MODE_DELAYS):
+            return f"unknown timing mode {mode}"
+        with self.lock:
+            if mode == belt_timing.MODE_DISTANCE and not all(self.timing_reference.get(r, {}).get("speed_mm_s") for r in ("1", "2")):
+                return "no speed reference yet: close the program and run tools/migrate_timing.py --apply"
+            self.timing_mode = mode
+        self.save_to_config(CFG_PATH)
+        return ""
+
+    def set_valve_response(self, ms: float):
+        with self.lock: self.valve_response_ms = float(ms)
+        self.save_to_config(CFG_PATH)
+
+    def set_offset(self, act_id: int, mm: float):
+        if 1 <= act_id <= NUM_ACTUATORS:
+            with self.lock: self.offset_mm[act_id - 1] = float(mm)
+            self.save_to_config(CFG_PATH)
+
+    def set_reference(self, roi: int, speed_mm_s: float, measured_px_ms: float, samples: int):
+        with self.lock:
+            self.timing_reference[str(roi)] = {"speed_mm_s": round(float(speed_mm_s), 2), "measured_px_ms": round(float(measured_px_ms), 4),
+                                               "saved": time.strftime("%Y-%m-%d %H:%M"), "samples": int(samples)}
+        self.save_to_config(CFG_PATH)
+
     def set_common_pulse(self, pulse_ms: int):
         with self.lock:
             self.common_pulse_ms = pulse_ms
@@ -758,6 +799,17 @@ class SharedState:
                 stored_pulses = cfg.get("pulses_ms", {})
                 self.pulses_ms = [int(stored_pulses.get(str(i), self.common_pulse_ms)) for i in range(1, NUM_ACTUATORS + 1)]
                 self.priority_rules = cfg.get("priority_rules", [])
+                timing = cfg.get("timing") or {}
+                offsets = timing.get("offset_mm", {})
+                self.offset_mm = [float(offsets.get(str(i), 0.0)) for i in range(1, NUM_ACTUATORS + 1)]
+                self.valve_response_ms = float(timing.get("valve_response_ms", 0.0) or 0.0)
+                self.timing_reference = {str(k): dict(v) for k, v in (timing.get("reference") or {}).items()}
+                self.timing_mode = timing.get("mode", belt_timing.MODE_DELAYS)
+                if self.timing_mode not in (belt_timing.MODE_DISTANCE, belt_timing.MODE_DELAYS):
+                    self.timing_mode = belt_timing.MODE_DELAYS
+                if self.timing_mode == belt_timing.MODE_DISTANCE and not all(self.timing_reference.get(r, {}).get("speed_mm_s") for r in ("1", "2")):
+                    log.error("timing.mode is 'distance' but the config has no speed reference: the old hand-tuned delays are used")
+                    self.timing_mode = belt_timing.MODE_DELAYS
                 
                 loaded_confs = cfg.get("class_confs", {})
                 for k, v in loaded_confs.items():
@@ -818,6 +870,8 @@ class SharedState:
                     "delays_ms": {str(i+1): self.delays_ms[i] for i in range(NUM_ACTUATORS)},
                     "common_pulse_ms": self.common_pulse_ms,
                     "pulses_ms": {str(i+1): self.pulses_ms[i] for i in range(NUM_ACTUATORS)},
+                    "timing": {"mode": self.timing_mode, "reference": self.timing_reference, "valve_response_ms": self.valve_response_ms,
+                               "offset_mm": {str(i+1): self.offset_mm[i] for i in range(NUM_ACTUATORS)}},
                     "mapping": {str(k): v for k,v in self.mapping_by_act.items()},
                     "priority_rules": self.priority_rules,
                     "size_config": self.size_config,
@@ -982,6 +1036,8 @@ class ProcessingThread(threading.Thread):
         self.fire_timing_log = FireTimingLog(app_paths.LOGS_DIR).start()     # measurement only: logs/fire_timing_*.csv
         self.belt_meter = belt_speed.BeltSpeedMeter()       # measured belt speed per lane (logging only)
         self._run_since, self._run_line_written = None, False
+        self._clamp_state = {}
+        self._late_recent = deque(maxlen=50)        # late_ms of the last fires (shown on the Pneumatic page)
         self._tracking_reset = threading.Event()
         
         self.device = 0 if (_CNN_AVAILABLE and _torch.cuda.is_available()) else 'cpu'
@@ -1741,16 +1797,16 @@ class ProcessingThread(threading.Thread):
         fire_result = ""
         if relay is not None and 1 <= relay <= NUM_ACTUATORS:
             d_ms, p_ms = self.shared_state.get_timing(relay)
+            fire_delay, plan = self._fire_plan(trk, rid, relay, flow, line, t_ms, d_ms, p_ms, late_ms, belt)
             timing = None
             if getattr(self.controller, "timing_sink", None) is not None:       # measurement only, never changes the fire
                 try:
                     timing = {"id": trk.id, "roi": rid, "label": label, "comp_ms": late_ms, "delay_set_ms": d_ms,
                               "progress_px": fg.progress(flow, line, trk.cx, trk.cy), "belt_px_ms": belt,
-                              **self._speed_columns(rid, px_per_mm),
-                              **decision_times(t_ms, crossing_time(trk.path, flow, line))}
+                              **self._speed_columns(rid, px_per_mm), **plan}
                 except Exception:
                     _throttle.exception("fire_timing", "Fire timing measurement failed (the fire itself is not affected)")
-            fire_result = self.controller.fire(relay, max(0.0, d_ms - late_ms), p_ms, source=f"{trk.id} {label}",
+            fire_result = self.controller.fire(relay, fire_delay, p_ms, source=f"{trk.id} {label}",
                                                **({"timing": timing} if timing is not None else {}))
             cid = self.registry.id_for(d.result)
             if cid is not None:
@@ -1899,6 +1955,57 @@ class ProcessingThread(threading.Thread):
             "spots_max": top("spots"), "speed_px_ms": speed if speed is not None else "", "t_cross_ms": t_cross if t_cross is not None else "",
             "grade": grade, "relay": relay or "", "fire": fire_result, "late": "", "shadow": "; ".join(shadow),
         }, frames=frame_rows)
+
+    def belt_speed(self, roi):
+        """THE belt speed used for firing in this lane (belt_timing.belt_speed). An encoder later replaces only this."""
+        return belt_timing.belt_speed(roi, self.belt_meter, self.shared_state.timing_snapshot()["reference"])
+
+    def _fire_plan(self, trk, rid, relay, flow, line, t_ms, d_ms, p_ms, comp_ms, belt):
+        """(delay in ms handed to RelayOutput.fire, columns for the fire timing row).
+        timing.mode "delays_ms": the old behaviour, exactly: the ejector's hand-tuned delay minus comp_ms.
+        timing.mode "distance": (distance + offset) / belt speed - pulse/2 - late - valve response (belt_timing.py)."""
+        old_delay = max(0.0, d_ms - comp_ms)
+        try:
+            times = decision_times(t_ms, crossing_time(trk.path, flow, line))
+            snap = self.shared_state.timing_snapshot()
+        except Exception:
+            _throttle.exception("fire_plan", "Fire timing preparation failed: this fire uses the old hand-tuned delay")
+            return old_delay, {"timing_mode": "delays_ms (preparation failed)"}
+        plan = {**times, "timing_mode": belt_timing.MODE_DELAYS}
+        self._late_recent.append(times["late_ms"])
+        if snap["mode"] != belt_timing.MODE_DISTANCE:
+            return old_delay, plan
+        try:
+            speed = belt_timing.belt_speed(rid, self.belt_meter, snap["reference"])
+            late = times["late_ms"] + (comp_ms if times["late_from"] != "cross" else 0.0)    # first seen after the line: its way past the line too
+            distance, offset, response = snap["line_distances"][relay], snap["offset_mm"][relay - 1], snap["valve_response_ms"]
+            raw = belt_timing.raw_delay_ms(distance, offset, speed.speed_mm_s, p_ms, late, response)
+        except Exception:
+            _throttle.exception("fire_plan", "Distance timing failed: this fire uses the old hand-tuned delay")
+            plan["timing_mode"] = "delays_ms (distance mode failed)"
+            return old_delay, plan
+        self._note_clamp(rid, speed)
+        plan.update({"timing_mode": belt_timing.MODE_DISTANCE, "speed_used_mm_s": speed.speed_mm_s, "ratio": speed.ratio, "raw_ratio": speed.raw_ratio,
+                     "speed_source": speed.source, "clamp_event": 1 if speed.clamped else 0, "distance_mm": distance, "offset_mm": offset,
+                     "valve_response_ms": response, "late_used_ms": late, "computed_delay_ms": raw})
+        return max(0.0, raw), plan
+
+    def recent_late_ms(self):
+        """Median late_ms of the last fires, or None (for the Pneumatic page)."""
+        values = list(self._late_recent)
+        return float(np.median(values)) if values else None
+
+    def _note_clamp(self, rid, speed):
+        """grader.log: the belt speed ratio went outside +-10 % of the reference (once when it starts, then once a minute, and when it ends)."""
+        now, was = time.monotonic(), self._clamp_state.get(rid)
+        if speed.clamped and (was is None or now - was >= 60.0):
+            log.warning("[SPEED] ROI %d: measured belt speed is %.1f %% of the reference (limit +-%d %%): the delay uses the limit. "
+                        "Press SET SPEED REFERENCE on the Pneumatic page after a good test if the belt really runs at this speed.",
+                        rid, speed.raw_ratio * 100.0, round(belt_timing.CLAMP * 100))
+            self._clamp_state[rid] = now
+        elif not speed.clamped and was is not None:
+            log.info("[SPEED] ROI %d: belt speed is back inside the limit (%.1f %% of the reference).", rid, speed.raw_ratio * 100.0)
+            self._clamp_state[rid] = None
 
     def _speed_columns(self, rid, px_per_mm):
         """Rolling median belt speed of this lane for the fire_timing row."""
@@ -2639,14 +2746,23 @@ class App(tk.Tk):
         left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         tables = tk.Frame(left, bg=ui.BG)
         tables.pack(fill=tk.X)
-        columns = (("", 2), ("EJ", 4), ("PLC", 5), ("CLASSES / GRADES", 27), ("DIST mm", 7), ("DELAY", 7), ("PULSE", 5), ("FIRE", 4), ("LAST FIRE", 15), ("FIRES", 5))
+        # DIST mm = the owner's measured spacing from the ejector before (the first one of a ROI: from the Decision line).
+        # The old DELAY (ms, hand-tuned) is shown in the mode "OLD ms"; the mode "DISTANCE" shows OFFSET (mm), FROM LINE (mm, added up)
+        # and OPENS (ms after the cashew centre crossed the line, calculated, read only) instead. delays_ms is never touched there.
+        columns = (("", 2), ("EJ", 4), ("PLC", 5), ("CLASSES / GRADES", 17), ("DIST mm", 7), ("DELAY", 6), ("PULSE", 5), ("FIRE", 4), ("LAST FIRE", 9), ("FIRES", 5),
+                   ("", 6), ("", 5))
+        self._pn_heads, self.offset_vars = [], {}
+        self._pn_delay_entries, self._pn_offset_entries, self._pn_line_lbls, self._pn_calc_lbls = {}, {}, {}, {}
+        self._timing_layout = None
         for block, (title, relays) in enumerate((("EJECTORS  ROI 1", range(1, 21)), ("EJECTORS  ROI 2", range(21, 41)))):
             box, _ = card(tables, title, "click the classes of a row to change them" if block == 0 else "", side=tk.LEFT, fill=tk.BOTH, expand=True,
                           padx=(0, 6) if block == 0 else (6, 0))
             grid = tk.Frame(box, bg=ui.PANEL)
             grid.pack(fill=tk.X, padx=10, pady=(0, 8))
             for col, (text, width) in enumerate(columns):
-                tk.Label(grid, text=text, font=(F, -10, "bold"), fg=ui.MUTED, bg=ui.PANEL, width=width, anchor="w").grid(row=0, column=col, sticky="w", pady=(0, 2))
+                head = tk.Label(grid, text=text, font=(F, -10, "bold"), fg=ui.MUTED, bg=ui.PANEL, width=width, anchor="w")
+                head.grid(row=0, column=col, sticky="w", pady=(0, 2))
+                self._pn_heads.append((col, head))
             for r, i in enumerate(relays, start=1):
                 reject = relay_mapping.is_reject(i)
                 led = tk.Label(grid, text="●", font=(F, -11), fg=ui.BORDER, bg=ui.PANEL)
@@ -2655,28 +2771,60 @@ class App(tk.Tk):
                 tk.Label(grid, text=f"A{i:02d}", font=(F, -13, "bold"), fg=ui.WARN if reject else ui.TEXT, bg=ui.PANEL, anchor="w").grid(row=r, column=1, sticky="w")
                 address = self.relay_output.address_of(i)
                 tk.Label(grid, text=f"M{address}" if address is not None else "?", font=(F, -12), fg=ui.MUTED, bg=ui.PANEL, anchor="w").grid(row=r, column=2, sticky="w")
-                classes = ttk.Label(grid, text="", width=30, anchor="w", font=(F, -12, "bold"), background=ui.PANEL, cursor="hand2")
+                classes = ttk.Label(grid, text="", width=23, anchor="w", font=(F, -12, "bold"), background=ui.PANEL, cursor="hand2")
                 classes.grid(row=r, column=3, sticky="w")
                 classes.bind("<Button-1>", lambda e, x=i: self._popup_mapper(x))
                 self.pn_map_lbls[i] = classes
                 dist = tk.StringVar(value=str(self.shared_state.distances_mm[i - 1]))
-                field(grid, dist, 7).grid(row=r, column=4, sticky="w", pady=1)
+                field(grid, dist, 6).grid(row=r, column=4, sticky="w", pady=1)
                 delay = tk.StringVar(value=str(self.shared_state.delays_ms[i - 1]))
-                field(grid, delay, 7).grid(row=r, column=5, sticky="w", pady=1)
+                delay_entry = field(grid, delay, 6)
+                delay_entry.grid(row=r, column=5, sticky="w", pady=1)
                 self.dist_vars[i], self.act_vars[i] = dist, delay
+                offset = tk.StringVar(value=f"{self.shared_state.offset_mm[i - 1]:g}")
+                offset_entry = field(grid, offset, 6)
+                offset_entry.grid(row=r, column=5, sticky="w", pady=1)
+                offset.trace_add("write", lambda *_, ii=i: self._on_offset_changed(ii))
+                line_lbl = tk.Label(grid, text="", font=(F, -12), fg=ui.MUTED, bg=ui.PANEL, anchor="e", width=6)
+                line_lbl.grid(row=r, column=10, sticky="e")
+                calc_lbl = tk.Label(grid, text="", font=(F, -12, "bold"), fg=ui.ACCENT, bg=ui.PANEL, anchor="e", width=5)
+                calc_lbl.grid(row=r, column=11, sticky="e")
+                self.offset_vars[i] = offset
+                self._pn_delay_entries[i], self._pn_offset_entries[i], self._pn_line_lbls[i], self._pn_calc_lbls[i] = delay_entry, offset_entry, line_lbl, calc_lbl
                 pulse = tk.StringVar(value=str(self.shared_state.pulses_ms[i - 1]))
                 field(grid, pulse, 5).grid(row=r, column=6, sticky="w", pady=1)
                 self.pulse_vars[i] = pulse
                 pulse.trace_add("write", lambda *_, ii=i: self._update_row_pulse(ii))
                 # lightning button: one click fires this ejector's PLC coil at once, with the pulse of this row
                 ui.FlatButton(grid, "⚡", command=lambda x=i: self._pulse_and_flash(x), kind="danger", height=22, width=34, font=(F, -12, "bold")).grid(row=r, column=7, sticky="w", padx=(4, 4))
-                status = tk.Label(grid, text="", font=(F, -11), fg=ui.MUTED, bg=ui.PANEL, anchor="w", width=17)
+                status = tk.Label(grid, text="", font=(F, -11), fg=ui.MUTED, bg=ui.PANEL, anchor="w", width=11)
                 status.grid(row=r, column=8, sticky="w")
                 fires = tk.Label(grid, text="0", font=(F, -12, "bold"), fg=ui.TEXT, bg=ui.PANEL, anchor="e", width=5)
                 fires.grid(row=r, column=9, sticky="e")
                 self._pn_status[i], self._pn_fires[i] = status, fires
                 dist.trace_add("write", lambda *_, ii=i: self._on_distance_changed(ii))
                 delay.trace_add("write", lambda *_, ii=i: self._update_act_timing(ii))
+
+        # ── fire timing: distance / measured belt speed (belt_timing.py), or the old hand-tuned delays ──
+        timing_box, _ = card(left, "FIRE TIMING", "no ms tuning: distance / measured belt speed;  fine tuning per ejector in mm, one valve response for all", fill=tk.X, pady=(10, 0))
+        strip = tk.Frame(timing_box, bg=ui.PANEL)
+        strip.pack(fill=tk.X, padx=14, pady=(0, 4))
+        tk.Label(strip, text="MODE", font=(F, -11, "bold"), fg=ui.MUTED, bg=ui.PANEL).pack(side=tk.LEFT)
+        self._timing_switch = ui.Segmented(strip, ["DISTANCE", "OLD ms"], "OLD ms", command=self._set_timing_mode,
+                                           colours={"DISTANCE": ui.GOOD, "OLD ms": ui.WARN})
+        self._timing_switch.pack(side=tk.LEFT, padx=(8, 18))
+        tk.Label(strip, text="Valve response", font=(F, -13), fg=ui.TEXT, bg=ui.PANEL).pack(side=tk.LEFT)
+        self.valve_resp_var = tk.StringVar(value=f"{self.shared_state.valve_response_ms:g}")
+        field(strip, self.valve_resp_var, 6).pack(side=tk.LEFT, padx=(6, 4), ipady=2)
+        tk.Label(strip, text="ms  (solenoid opening + air travel, same for all ejectors)", font=(F, -11), fg=ui.MUTED, bg=ui.PANEL).pack(side=tk.LEFT)
+        self.valve_resp_var.trace_add("write", self._on_valve_response_changed)
+        ui.FlatButton(strip, "SET SPEED REFERENCE", command=self._set_speed_reference, kind="muted", height=30).pack(side=tk.RIGHT)
+        self.lbl_speed = {}
+        for roi in (1, 2):
+            self.lbl_speed[roi] = tk.Label(timing_box, text="", font=(F, -12), fg=ui.TEXT, bg=ui.PANEL, anchor="w", justify="left")
+            self.lbl_speed[roi].pack(fill=tk.X, padx=14)
+        self.lbl_timing_note = tk.Label(timing_box, text="", font=(F, -11), fg=ui.MUTED, bg=ui.PANEL, anchor="w", justify="left", wraplength=1100)
+        self.lbl_timing_note.pack(fill=tk.X, padx=14, pady=(2, 8))
 
         # ── class chips: PASS (counts as no defect) or FIRE (its ejector, or the reject ejector) ──
         chips_box, chips_head = card(left, "CLASSES", "click: PASS = no defect,  FIRE = a defect (to its ejector, or REJECT)", fill=tk.X, pady=(10, 0))
@@ -2873,6 +3021,140 @@ class App(tk.Tk):
                 self._show_manual_result(self._result_text(shown, result) + (f"  ({error})" if error else ""), result == "SENT")
         dirty = getattr(self, "_mapping_dirty", False)
         self.lbl_pn_saved.config(text="●  mapping changed, not saved" if dirty else "All changes saved", fg=ui.WARN if dirty else ui.MUTED)
+        self._refresh_timing()
+
+    # ------------------------------------------------------------------ fire timing on the Pneumatic page (belt_timing.py)
+    def _apply_timing_layout(self, distance_mode):
+        """DISTANCE: OFFSET / FROM LINE / OPENS columns. OLD ms: the hand-tuned DELAY field (never changed by the distance mode)."""
+        self._timing_layout = distance_mode
+        titles = {5: "OFFSET" if distance_mode else "DELAY", 10: "LINE" if distance_mode else "", 11: "OPENS" if distance_mode else ""}
+        for col, head in self._pn_heads:
+            if col in titles:
+                head.config(text=titles[col])
+        for i in range(1, NUM_ACTUATORS + 1):
+            if distance_mode:
+                self._pn_delay_entries[i].grid_remove()
+                self._pn_offset_entries[i].grid()
+                self._pn_line_lbls[i].grid()
+                self._pn_calc_lbls[i].grid()
+            else:
+                self._pn_offset_entries[i].grid_remove()
+                self._pn_delay_entries[i].grid()
+                self._pn_line_lbls[i].grid_remove()
+                self._pn_calc_lbls[i].grid_remove()
+
+    def _refresh_timing(self):
+        """Live belt speed, the speed used, the ratio and the calculated opening time of every ejector."""
+        ss = self.shared_state
+        snap = ss.timing_snapshot()
+        distance_mode = snap["mode"] == belt_timing.MODE_DISTANCE
+        if self._timing_layout != distance_mode:
+            self._apply_timing_layout(distance_mode)
+        self._timing_switch.set("DISTANCE" if distance_mode else "OLD ms")
+        speeds, problems = {}, []
+        for roi in (1, 2):
+            ppm = px_per_mm_of(ss.size_config, roi)
+            try:
+                sp = self.processing_thread.belt_speed(roi)
+            except Exception:
+                sp = None
+            speeds[roi] = sp
+            ref = snap["reference"].get(str(roi), {})
+            if sp is None:
+                text, colour = f"ROI {roi}   no speed reference yet (run tools/migrate_timing.py --apply with the program closed)", ui.MUTED
+            else:
+                measured = "-" if sp.measured_px_ms is None else f"{sp.measured_px_ms / ppm * 1000.0:.0f} mm/s"
+                text = (f"ROI {roi}   measured {measured} (n {sp.n})   used {sp.speed_mm_s:.1f} mm/s   ratio {sp.ratio:.3f}   [{sp.source}]"
+                        f"   reference {ref.get('speed_mm_s', 0):.1f} mm/s, saved {ref.get('saved', '?')}")
+                colour = ui.BAD if sp.clamped else (ui.WARN if sp.source.startswith("reference") else ui.TEXT)
+                if sp.clamped:
+                    problems.append(f"ROI {roi}: the measured speed is {sp.raw_ratio * 100:.0f} % of the reference (limit +-{round(belt_timing.CLAMP * 100)} %): "
+                                    "the limit is used. If the belt really runs at this speed, press SET SPEED REFERENCE after a good test.")
+            self.lbl_speed[roi].config(text=text, fg=colour)
+        late = self.processing_thread.recent_late_ms()
+        late_text = f"typical late {late:.0f} ms" if late is not None else "no fire yet"
+        self.lbl_timing_note.config(
+            text=("   ".join(problems) + "\n" if problems else "")
+            + ("DIST = spacing from the ejector before, LINE = line to nozzle centre (mm), OFFSET = fine tuning (mm, + = later). "
+               "OPENS (ms) = time from the cashew centre crossing the line to the valve opening = (FROM LINE + OFFSET) / speed - pulse / 2 - valve response.  "
+               f"At the fire the time already used since the crossing (camera + AI + overshoot, {late_text}) is taken off.  OFFSET: + = fires later."
+               if distance_mode else
+               "OLD ms: the hand-tuned DELAY of every ejector is used as before (minus the time of a cashew first seen after the line). Switch to DISTANCE for the speed-based timing."),
+            fg=ui.BAD if problems else ui.MUTED)
+        if not distance_mode:
+            return
+        for relay in range(FIRST_EJECTOR, LAST_EJECTOR + 1):
+            roi = 1 if relay <= 20 else 2
+            distance, sp = snap["line_distances"].get(relay, 0.0), speeds.get(roi)
+            self._pn_line_lbls[relay].config(text=f"{distance:.1f}")
+            if sp is None:
+                self._pn_calc_lbls[relay].config(text="-")
+                continue
+            opens = belt_timing.raw_delay_ms(distance, snap["offset_mm"][relay - 1], sp.speed_mm_s, ss.pulses_ms[relay - 1], 0.0, snap["valve_response_ms"])
+            self._pn_calc_lbls[relay].config(text=f"{opens:.0f}", fg=ui.BAD if sp.clamped else ui.ACCENT)
+
+    def _set_timing_mode(self, value):
+        mode = belt_timing.MODE_DISTANCE if value == "DISTANCE" else belt_timing.MODE_DELAYS
+        ss = self.shared_state
+        if mode == belt_timing.MODE_DISTANCE:
+            if not messagebox.askyesno("Fire timing", "Switch to DISTANCE timing?\n\nThe ejectors then fire from the distance and the measured belt speed. "
+                                                      "The hand-tuned DELAY values stay in the file; \"OLD ms\" brings them back at once."):
+                self._timing_switch.set("OLD ms" if ss.timing_mode == belt_timing.MODE_DELAYS else "DISTANCE")
+                return
+        reason = ss.set_timing_mode(mode)
+        if reason:
+            messagebox.showwarning("Fire timing", reason)
+        else:
+            self._log_settings("Fire timing mode", [f"-> {mode}"])
+        self._refresh_timing()
+
+    def _on_valve_response_changed(self, *_):
+        try:
+            value = float(str(self.valve_resp_var.get()).strip())
+        except (ValueError, tk.TclError):
+            return
+        if 0.0 <= value <= 1000.0 and value != self.shared_state.valve_response_ms:
+            self.shared_state.set_valve_response(value)
+            self._log_settings("Valve response", [f"-> {value:g} ms"])
+
+    def _on_offset_changed(self, relay):
+        try:
+            value = float(str(self.offset_vars[relay].get()).strip())
+        except (ValueError, tk.TclError, KeyError):
+            return
+        if -1000.0 <= value <= 1000.0 and value != self.shared_state.offset_mm[relay - 1]:
+            self.shared_state.set_offset(relay, value)
+            self._log_settings("Offset", [f"A{relay:02d} -> {value:g} mm"])
+
+    def _set_speed_reference(self):
+        """Save the belt speed of now as the reference of each lane (needs a full window of 50 measured cashews). The reference
+        speed becomes the speed that is used now, so no delay jumps at the click."""
+        ss = self.shared_state
+        lines, todo = [], []
+        for roi in (1, 2):
+            ref = ss.timing_snapshot()["reference"].get(str(roi))
+            try:
+                sp = self.processing_thread.belt_speed(roi)
+            except Exception:
+                sp = None
+            if sp is None or ref is None:
+                messagebox.showwarning("Set speed reference", f"ROI {roi} has no speed reference yet: close the program and run\n  python3 tools/migrate_timing.py --apply")
+                return
+            if sp.n < belt_timing.SET_REFERENCE_SAMPLES or sp.measured_px_ms is None:
+                messagebox.showwarning("Set speed reference", f"ROI {roi}: only {sp.n} measured cashews in the window; {belt_timing.SET_REFERENCE_SAMPLES} are needed.\n"
+                                                              "Run production (RUNNING) for a few minutes first.")
+                return
+            new_speed = ref["speed_mm_s"] * sp.raw_ratio            # the real change, also when it was outside the limit
+            lines.append(f"ROI {roi}: reference {ref['speed_mm_s']:.1f} -> {new_speed:.1f} mm/s   (measured {ref['measured_px_ms']:.4f} -> {sp.measured_px_ms:.4f} px/ms, "
+                         f"ratio {sp.raw_ratio:.3f}{'  OUTSIDE the limit' if sp.clamped else ''})")
+            todo.append((roi, new_speed, sp.measured_px_ms, sp.n))
+        if not messagebox.askyesno("Set speed reference", "Save the belt speed of now as the reference?\n\n" + "\n".join(lines) +
+                                   "\n\nDo this only after a good test (the air hits the cashew centre at this belt speed)."):
+            return
+        for roi, speed, measured, n in todo:
+            ss.set_reference(roi, speed, measured, n)
+        self._log_settings("Speed reference", lines)
+        self._refresh_timing()
 
     # ------------------------------------------------------------------ Info page (only facts the software knows)
     def _build_info_page(self):
@@ -2952,7 +3234,9 @@ class App(tk.Tk):
             "plc": f"Inovance PLC, Modbus TCP {getattr(self.controller, 'plc_ip', '?')}:{getattr(self.controller, 'plc_port', '?')}, coils M100-M139",
             "plc_state": "ONLINE" if self.controller.is_connected() else "OFFLINE",
             "ejectors": "40 (ROI 1: 1-20, ROI 2: 21-40); 1 and 21 are the reject ejectors; M140 conveyor and M141 feeder are never used as ejectors",
-            "timing": f"delay = distance / speed - pulse / 2;  speed {ss.conveyor_speed_mm_s:g} mm/s, pulse {ss.common_pulse_ms} ms (Pneumatic page)",
+            "timing": (f"DISTANCE: (distance + offset) / measured belt speed - pulse / 2 - late - valve response ({ss.valve_response_ms:g} ms);  pulse {ss.common_pulse_ms} ms"
+                       if ss.timing_mode == belt_timing.MODE_DISTANCE else
+                       f"OLD ms: hand-tuned delays;  speed {ss.conveyor_speed_mm_s:g} mm/s for RECALCULATE, pulse {ss.common_pulse_ms} ms (Pneumatic page)"),
             "yolo": os.path.basename(str(ss.yolo_model_path or "-")),
             "cnn": f"{Path(self._active_cnn_path()).name}   ({', '.join(self.processing_thread.cnn_classes) or 'not loaded'})",
             "engines": ",  ".join(f"{engines.ENGINES[name][0]} {mode}" for name, mode in {**engines.ENGINE_DEFAULTS, **g.get('engines', {})}.items()),
@@ -5577,6 +5861,8 @@ except Exception as e:
                 return
             
             self.shared_state.distances_mm[act_id - 1] = dist_mm
+            if self.shared_state.timing_mode == belt_timing.MODE_DISTANCE:
+                return                      # distance mode: the delay is calculated, the hand-tuned delays_ms stay as the backup
             speed = float(getattr(self.shared_state, 'conveyor_speed_mm_s', 300.0))
             if speed <= 0:
                 speed = 300.0
@@ -5601,6 +5887,10 @@ except Exception as e:
             pass
 
     def _recalculate_all_from_distances(self):
+        if self.shared_state.timing_mode == belt_timing.MODE_DISTANCE:
+            messagebox.showinfo("Recalculate", "Not used in DISTANCE mode: the delays are calculated at every fire.\n"
+                                               "(RECALCULATE rewrites the hand-tuned delays of the OLD ms mode.)")
+            return
         self._recalc_active = True
         try:
             speed = float(getattr(self.shared_state, 'conveyor_speed_mm_s', 300.0))

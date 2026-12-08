@@ -8,6 +8,7 @@ import csv
 import logging
 import os
 import statistics
+import threading
 import time
 from collections import deque
 from pathlib import Path
@@ -24,25 +25,30 @@ class BeltSpeedMeter:
     def __init__(self, samples=SAMPLES):
         self._samples = {1: deque(maxlen=samples), 2: deque(maxlen=samples)}
         self._all = {1: [], 2: []}              # every sample since clear(): the run statistics (p10 / p90 of the whole run)
+        self._lock = threading.Lock()           # the processing thread adds, the Pneumatic page and the fire path read
 
     def clear(self):
-        for roi in self._samples:
-            self._samples[roi].clear()
-            self._all[roi] = []
+        with self._lock:
+            for roi in self._samples:
+                self._samples[roi].clear()
+                self._all[roi] = []
 
     def add(self, roi, px_ms):
         if roi in self._samples and px_ms is not None and px_ms > 0:
-            self._samples[roi].append(float(px_ms))
-            self._all[roi].append(float(px_ms))
+            with self._lock:
+                self._samples[roi].append(float(px_ms))
+                self._all[roi].append(float(px_ms))
 
     def rolling(self, roi):
         """(median px/ms of the last SAMPLES, how many samples are in the window); (None, 0) when empty."""
-        window = self._samples.get(roi)
+        with self._lock:
+            window = list(self._samples.get(roi) or [])
         return (statistics.median(window), len(window)) if window else (None, 0)
 
     def run_stats(self, roi):
         """(median, p10, p90, n) in px/ms over the whole run, or None."""
-        values = sorted(self._all.get(roi) or [])
+        with self._lock:
+            values = sorted(self._all.get(roi) or [])
         if not values:
             return None
         n = len(values)

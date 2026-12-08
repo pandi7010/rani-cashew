@@ -52,6 +52,11 @@ cfg = json.load(open(ROOT / "pneumatic_config.json"))
 cfg["camera_source"] = {"source": "file", "test_path": str(T / "belt"), "test_loop": True,
                         "test_fps": float(os.environ.get("GSN_SELFTEST_FPS", 25.0))}
 cfg["production_capture"] = {"enabled": False}
+# Fire timing in DISTANCE mode (belt_timing.py): reference speeds as the migration would set them; the simulated belt does not run at
+# the measured speed of the real machine, so the ratio will usually be outside +-10 % (clamp events are expected and are part of the check).
+cfg["timing"] = {"mode": "distance", "valve_response_ms": 0.0, "offset_mm": {str(i): 0.0 for i in range(1, 41)},
+                 "reference": {"1": {"speed_mm_s": 493.2, "measured_px_ms": 4.6, "saved": "selftest", "samples": 50},
+                               "2": {"speed_mm_s": 493.1, "measured_px_ms": 4.54, "saved": "selftest", "samples": 50}}}
 json.dump(cfg, open(T / "pneumatic_config.json", "w"), indent=2)
 
 import app_paths
@@ -155,6 +160,24 @@ for number, page in enumerate(names, start=2):
         pump(3.0)
         app.model_page.refresh()
     shot(app, f"{number:02d}_" + page.lower().replace(" ", "_"))
+print("== fire timing")
+import csv as _csv
+app.processing_thread.fire_timing_log.flush()
+files = sorted((T / "logs").glob("fire_timing_*.csv"))
+rows = list(_csv.DictReader(open(files[-1], encoding="utf-8"))) if files else []
+modes = sorted({r["timing_mode"] for r in rows})
+print("  fire_timing rows:", len(rows), "| modes:", modes, "| SENT:", sum(r["result"] == "SENT" for r in rows), "| clamp events:", sum(r["clamp_event"] == "1" for r in rows),
+      "| late_ms median:", sorted(float(r["late_ms"]) for r in rows)[len(rows) // 2] if rows else "-")
+print("  Pneumatic page: mode", app._timing_switch.value, "|", app.lbl_speed[1].cget("text")[:100])
+if not os.environ.get("GSN_SELFTEST_QUICK"):
+    app._switch_page("Pneumatic")
+    pump(0.5)
+    print("  switch to OLD ms:", repr(app.shared_state.set_timing_mode("delays_ms")), "-> mode", app.shared_state.timing_mode)
+    app._refresh_timing()
+    pump(0.5)
+    shot(app, "02b_pneumatic_old_ms")
+    print("  switch back to DISTANCE:", repr(app.shared_state.set_timing_mode("distance")), "-> mode", app.shared_state.timing_mode)
+    app._refresh_timing()
 print("== tool windows")
 if not os.environ.get("GSN_SELFTEST_QUICK"):
     app._switch_page("Pneumatic")
