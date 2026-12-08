@@ -479,3 +479,169 @@ SW/WW by colour with teach helper, double kernel OFF with live values.
 
 Steps (c1) and (e1) are done. (e2a) is done. Next: (e2b), the Pneumatic page and the PLC diagnostics window. Questions E1-E7 have proposals; without answers I follow the proposals.
 The recording (question 15) is still needed for tracker tuning and view limits.
+
+
+---
+
+## 12. Fire timing from distance and measured belt speed (PROPOSAL, 2026-12-08: not built, waiting for approval)
+
+Owner (2026-12-08): the hand-tuned `delays_ms` stop matching after every restart; delays must never be tuned in ms again. The
+approved direction is option C. Measurements first (steps B, commits 7f85eac and 1d66c6a); this section is the design for the change.
+
+### 12.1 Why the hand-tuned delays stop matching (from the logs, not a guess)
+
+* Nothing in the code rewrites `delays_ms` at start: `load_from_config` (`cashew_cnn_grader.py:741-748`) reads them as stored. They are
+  overwritten only by editing a DIST field (`_on_distance_changed`, `:5527-5545`: `prev delay + dist / speed`, no pulse term),
+  by RECALCULATE (`:5557-5562`) and by SAVE PNEUMATICS (`:5585-5600`). Closing the program saves the whole in-memory config again
+  (`:7396`), so a hand edit of `pneumatic_config.json` while the program is open is lost at EXIT (this already happened once, commit 01f985d).
+* The belt speed differs between sessions. Measured with the tracker (px/ms of decided cashews, `logs/cashews_*.csv`): within one
+  run +-0.7 % minute to minute; between runs of one day about +-2 % (2026-10-20: 250-255 mm/s at 9.688 px/mm); between days up to 6-7 %
+  (2026-11-02 241, 2026-11-05 242 -> 225 mm/s within 2.5 h). 6 % of an 8 s delay = 480 ms = 230 mm of belt, and the air window is only +-47 mm.
+* The stored table is a patchwork of sessions: the speed implied by `distance / (delay + pulse/2 + 63 ms)` is 437-493 mm/s depending
+  on the ejector, with a jump between A16 and A17 (6860 -> 6961 ms for 195 mm; physically about +400 ms) in both ROIs.
+
+### 12.2 Rolling median of the belt speed
+
+Sample = track speed of a decided cashew over its whole track (`lane_tracker.track_speed`), tracks seen >= 8 times, not stuck, travelled
+>= 150 px (`belt_speed.py`, built in step B). On the longest run of 2026-12-08 (574 cashews, 63 per minute for both lanes):
+error of the rolling median against the run median: N=10 p95 1.2 %, N=20 0.9 %, N=30 0.8 %, **N=50 0.55 %**, N=100 0.43 %.
+Recommendation: **N = 50 per lane, at least 20 samples before it is used** (about 100 s of production per lane). 0.55 % of the
+farthest ejector (4089 mm) is 22 mm, inside the air window. It follows a real speed change within about 2 minutes.
+
+### 12.3 Design
+
+New module `belt_timing.py` (pure functions, no hardware, the only place that knows the formula):
+
+```python
+CLAMP = 0.10            # speed ratio limited to 1 +- 10 % of the reference (a warning when it is outside)
+MIN_SAMPLES = 20        # fewer measured cashews than this in the lane: the reference speed is used
+
+@dataclass
+class SpeedUsed:
+    speed_mm_s: float   # what firing uses
+    ratio: float        # measured / reference measured (after the clamp)
+    raw_ratio: float    # before the clamp
+    source: str         # "measured" | "reference (n=12)" | "CLAMPED"
+
+def belt_speed(roi, meter, reference) -> SpeedUsed:
+    """THE one function that says how fast the belt runs for firing. An encoder replaces only this body.
+    ratio = rolling median now / rolling median saved with the reference, so the px/mm calibration cancels."""
+    ref = reference[roi]                                   # {"speed_mm_s": 491.0, "measured_px_ms": 4.607}
+    median, n = meter.rolling(roi)
+    if median is None or n < MIN_SAMPLES:
+        return SpeedUsed(ref["speed_mm_s"], 1.0, 1.0, f"reference (n={n})")
+    raw = median / ref["measured_px_ms"]
+    ratio = min(1 + CLAMP, max(1 - CLAMP, raw))
+    return SpeedUsed(ref["speed_mm_s"] * ratio, ratio, raw, "measured" if ratio == raw else "CLAMPED")
+
+def delay_ms(distance_mm, offset_mm, speed_mm_s, pulse_ms, late_ms):
+    """Delay handed to RelayOutput.fire (counted from NOW): the valve opens pulse/2 before the cashew centre reaches the
+    nozzle centre, and the time already used since the line crossing is taken off."""
+    return max(0.0, (distance_mm + offset_mm) / (speed_mm_s / 1000.0) - pulse_ms / 2.0 - late_ms)
+```
+
+* `late_ms` = Fix A: `time.time() * 1000 - t_cross` (crossing time interpolated on the frame clock; it contains the camera and AI
+  latency and the overshoot past the line). When the cashew was first seen after the line: `past_px / belt + (now - frame time)`.
+* Pulse change: the pulse term is in the formula, so a new pulse needs no re-tune. VFD change: the ratio follows after about 2 minutes
+  (until then the speed before the change is used; the page shows `settling`).
+* Config (`pneumatic_config.json`), `delays_ms` and `distances_mm` stay untouched as a backup:
+
+```json
+"timing": {
+  "mode": "distance",                      // "delays_ms" = the old mode (switch on the Pneumatic page, only STOPPED)
+  "reference": {"1": {"speed_mm_s": 491.0, "measured_px_ms": 4.607, "saved": "2026-12-08 16:10", "samples": 50}, "2": {...}},
+  "line_distance_mm": {"1": 393.7, "2": 588.7, ...},      // line -> nozzle centre, per ejector 1-40
+  "offset_mm": {"1": 48.2, "2": 6.9, ...},                // fine tuning, + = fires later
+  "migrated_late_ms": 63.0
+}
+```
+
+* `reference.speed_mm_s` is only the scale of the mm numbers. Any value gives the same delays at the reference speed; I use the
+  slope fitted through the stored delays (491 / 490 mm/s), close to your "about 497".
+* **Set speed reference** button (Pneumatic page, STOPPED or RUNNING with at least 50 samples): per lane it saves
+  `measured_px_ms = rolling median now` and `speed_mm_s = speed_used now`. Saving the speed used (not the old value) keeps every delay
+  exactly where it is at the moment of the click; the mm offsets then mean "at the new reference speed" (a change below 10 %).
+* Pneumatic page in distance mode: per lane the live measured speed (mm/s, n), speed used, ratio, status; columns A, DIST (line to
+  nozzle, mm), OFFSET (mm, editable, + = later), DELAY (computed, read only, ms, live), PULSE, FIRE... The ms DELAY field is read only;
+  RECALCULATE and the cascade of `_on_distance_changed` are off in this mode. Distances are the cumulative line-to-nozzle values.
+* `fire_timing_*.csv` gets: `timing_mode`, `speed_used_mm_s`, `ratio`, `raw_ratio`, `speed_source`, `distance_mm`, `offset_mm`, `computed_delay_ms`.
+* Safety rules unchanged: all firing still goes through `relay_output.py`; the tests use the fake PLC.
+
+### 12.4 Migration (today's behaviour kept at today's speed and pulse)
+
+Today the air centre arrives at `t_cross + L + delay + pulse/2` (L = capture-to-fire-call time, about 63 ms median, measured in step B).
+With Fix A the fire is exactly at `t_cross + (D + offset) / v - pulse/2`. Equal centre: **offset = v_ref * (delay + pulse/2 + L) - D**.
+`tools/migrate_timing.py` computes this, prints the table, and writes the config only with `--apply` (program closed, a copy of the old
+config is kept as `pneumatic_config.before_timing.json`). It takes L from the mean `late_ms` of the newest `fire_timing_*.csv` (needs
+>= 100 fires) and `measured_px_ms` from the newest `belt_speed_runs.csv` lines (n >= 50). The table below uses L = 63 ms (estimate)
+and today's stored delays, pulse 200 ms; it is recomputed when the script runs.
+
+Reference: ROI 1 v_ref 491 mm/s, measured 4.607 px/ms (475 mm/s at 9.688). ROI 2 v_ref 490 mm/s, measured 4.548 px/ms (469 mm/s).
+
+ROI 1
+
+| ejector | DIST mm (line to nozzle) | stored delay ms | offset mm |
+|---|---|---|---|
+| A01 | 393.7 | 737 | +48.2 |
+| A02 | 588.7 | 1050 | +6.9 |
+| A03 | 777.7 | 1505 | +41.3 |
+| A04 | 972.7 | 1895 | +37.8 |
+| A05 | 1169.7 | 2289 | +34.2 |
+| A06 | 1363.7 | 2677 | +30.7 |
+| A07 | 1558.7 | 3067 | +27.2 |
+| A08 | 1752.7 | 3480 | +36.0 |
+| A09 | 1947.7 | 3845 | +20.2 |
+| A10 | 2143.7 | 4350 | +72.2 |
+| A11 | 2335.7 | 4730 | +66.8 |
+| A12 | 2531.7 | 5230 | +116.3 |
+| A13 | 2726.7 | 5603 | +104.4 |
+| A14 | 2920.7 | 5945 | +78.3 |
+| A15 | 3114.7 | 6450 | +132.3 |
+| A16 | 3310.7 | 6860 | +137.6 |
+| A17 | 3505.7 | 6961 | -7.8 |
+| A18 | 3699.7 | 7349 | -11.3 |
+| A19 | 3894.7 | 7739 | -14.8 |
+| A20 | 4088.7 | 8127 | -18.3 |
+
+ROI 2
+
+| ejector | DIST mm (line to nozzle) | stored delay ms | offset mm |
+|---|---|---|---|
+| A21 | 395.0 | 740 | +47.5 |
+| A22 | 590.0 | 1050 | +4.4 |
+| A23 | 783.0 | 1505 | +34.3 |
+| A24 | 976.0 | 1895 | +32.4 |
+| A25 | 1171.0 | 2289 | +30.5 |
+| A26 | 1366.0 | 2677 | +25.6 |
+| A27 | 1561.0 | 3100 | +37.9 |
+| A28 | 1756.0 | 3510 | +43.8 |
+| A29 | 1949.0 | 3945 | +63.9 |
+| A30 | 2144.0 | 4400 | +91.9 |
+| A31 | 2339.0 | 4820 | +102.7 |
+| A32 | 2534.0 | 5230 | +108.6 |
+| A33 | 2726.0 | 5643 | +118.9 |
+| A34 | 2918.0 | 6000 | +101.9 |
+| A35 | 3114.0 | 6500 | +150.9 |
+| A36 | 3309.0 | 6910 | +156.8 |
+| A37 | 3504.0 | 6958 | -14.7 |
+| A38 | 3696.0 | 7342 | -18.6 |
+| A39 | 3892.0 | 7734 | -22.5 |
+| A40 | 4085.0 | 8120 | -26.3 |
+
+**Reading the table:** a well-tuned table has small offsets (a few mm). Here A10-A16 are +66 to +138 mm, A17-A20 are -8 to -18 mm,
+the same in ROI 2. That is the patchwork of 12.1: the delays of different ejectors were tuned on different days at different belt
+speeds. The migration keeps this exactly (as you asked); the offsets are then the part to re-tune once, in mm, at one known speed.
+
+### 12.5 Tests (all without hardware)
+
+`delay_ms` formula and pulse invariance (air centre stays at the nozzle for pulse 100 / 200 / 300); ratio, fallback below 20 samples, clamp
+and warning; speed x 1.05 gives delay / 1.05; migration reproduces today's firing time (air centre) to 1 ms at ratio 1; config round trip
+and the `delays_ms` mode switch; `late_ms` for a normal cashew and one first seen after the line; the fire timing columns; Pneumatic page in the
+self-test.
+
+### 12.6 Questions for the owner
+
+1. Migrate with L from the first real `fire_timing` run (recommended) or use 63 ms now?
+2. Keep the A10-A16 / A17-A20 patchwork as offsets (exactly today's behaviour), or start from offset 0 (pure geometry at the reference speed) and tune?
+3. Clamp 10 % and N = 50 / minimum 20 as proposed?
+4. A deliberate big speed change (e.g. 300 -> 500 mm/s) is outside the clamp: use the clamp and show the red warning until **Set speed reference** is pressed. OK?
