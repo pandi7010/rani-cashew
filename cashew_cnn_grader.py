@@ -696,6 +696,17 @@ class SharedState:
             with self.lock: self.offset_mm[act_id - 1] = float(mm)
             self.save_to_config(CFG_PATH)
 
+    def set_reference_speed(self, roi: int, speed_mm_s: float) -> bool:
+        """Correct only the speed (mm/s) of the reference of a lane, e.g. after the slow-motion test. The measured value stays."""
+        with self.lock:
+            ref = self.timing_reference.get(str(roi))
+            if not ref or not 100.0 <= float(speed_mm_s) <= 2000.0:
+                return False
+            ref["speed_mm_s"] = round(float(speed_mm_s), 2)
+            ref["saved"] = time.strftime("%Y-%m-%d %H:%M")
+        self.save_to_config(CFG_PATH)
+        return True
+
     def set_reference(self, roi: int, speed_mm_s: float, measured_px_ms: float, samples: int):
         with self.lock:
             self.timing_reference[str(roi)] = {"speed_mm_s": round(float(speed_mm_s), 2), "measured_px_ms": round(float(measured_px_ms), 4),
@@ -2819,10 +2830,18 @@ class App(tk.Tk):
         tk.Label(strip, text="ms  (solenoid opening + air travel, same for all ejectors)", font=(F, -11), fg=ui.MUTED, bg=ui.PANEL).pack(side=tk.LEFT)
         self.valve_resp_var.trace_add("write", self._on_valve_response_changed)
         ui.FlatButton(strip, "SET SPEED REFERENCE", command=self._set_speed_reference, kind="muted", height=30).pack(side=tk.RIGHT)
-        self.lbl_speed = {}
+        self.lbl_speed, self.ref_speed_vars = {}, {}
         for roi in (1, 2):
-            self.lbl_speed[roi] = tk.Label(timing_box, text="", font=(F, -12), fg=ui.TEXT, bg=ui.PANEL, anchor="w", justify="left")
-            self.lbl_speed[roi].pack(fill=tk.X, padx=14)
+            row = tk.Frame(timing_box, bg=ui.PANEL)
+            row.pack(fill=tk.X, padx=14)
+            self.lbl_speed[roi] = tk.Label(row, text="", font=(F, -12), fg=ui.TEXT, bg=ui.PANEL, anchor="w", justify="left")
+            self.lbl_speed[roi].pack(side=tk.LEFT)
+            ref = self.shared_state.timing_reference.get(str(roi), {})
+            self.ref_speed_vars[roi] = tk.StringVar(value=f"{ref['speed_mm_s']:g}" if ref.get("speed_mm_s") else "")
+            tk.Label(row, text="mm/s", font=(F, -11), fg=ui.MUTED, bg=ui.PANEL).pack(side=tk.RIGHT)
+            field(row, self.ref_speed_vars[roi], 7).pack(side=tk.RIGHT, padx=(6, 4), ipady=1)
+            tk.Label(row, text=f"Reference speed ROI {roi}", font=(F, -12), fg=ui.TEXT, bg=ui.PANEL).pack(side=tk.RIGHT)
+            self.ref_speed_vars[roi].trace_add("write", lambda *_, r=roi: self._on_ref_speed_changed(r))
         self.lbl_timing_note = tk.Label(timing_box, text="", font=(F, -11), fg=ui.MUTED, bg=ui.PANEL, anchor="w", justify="left", wraplength=1100)
         self.lbl_timing_note.pack(fill=tk.X, padx=14, pady=(2, 8))
 
@@ -3065,7 +3084,7 @@ class App(tk.Tk):
             else:
                 measured = "-" if sp.measured_px_ms is None else f"{sp.measured_px_ms / ppm * 1000.0:.0f} mm/s"
                 text = (f"ROI {roi}   measured {measured} (n {sp.n})   used {sp.speed_mm_s:.1f} mm/s   ratio {sp.ratio:.3f}   [{sp.source}]"
-                        f"   reference {ref.get('speed_mm_s', 0):.1f} mm/s, saved {ref.get('saved', '?')}")
+                        f"   (reference saved {ref.get('saved', '?')})")
                 colour = ui.BAD if sp.clamped else (ui.WARN if sp.source.startswith("reference") else ui.TEXT)
                 if sp.clamped:
                     problems.append(f"ROI {roi}: the measured speed is {sp.raw_ratio * 100:.0f} % of the reference (limit +-{round(belt_timing.CLAMP * 100)} %): "
@@ -3117,6 +3136,16 @@ class App(tk.Tk):
             self.shared_state.set_valve_response(value)
             self._log_settings("Valve response", [f"-> {value:g} ms"])
 
+    def _on_ref_speed_changed(self, roi):
+        """The reference speed field: the true belt speed (mm/s) at the moment the reference was saved, found with the slow-motion test."""
+        try:
+            value = float(str(self.ref_speed_vars[roi].get()).strip())
+        except (ValueError, tk.TclError, KeyError):
+            return
+        old = self.shared_state.timing_reference.get(str(roi), {}).get("speed_mm_s")
+        if old is not None and abs(value - old) > 0.004 and self.shared_state.set_reference_speed(roi, value):
+            self._log_settings("Reference speed", [f"ROI {roi}: {old:g} -> {value:g} mm/s"])
+
     def _on_offset_changed(self, relay):
         try:
             value = float(str(self.offset_vars[relay].get()).strip())
@@ -3153,6 +3182,7 @@ class App(tk.Tk):
             return
         for roi, speed, measured, n in todo:
             ss.set_reference(roi, speed, measured, n)
+            self.ref_speed_vars[roi].set(f"{speed:.1f}")
         self._log_settings("Speed reference", lines)
         self._refresh_timing()
 

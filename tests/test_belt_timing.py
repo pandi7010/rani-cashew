@@ -206,6 +206,14 @@ class Grader(unittest.TestCase):
         self.assertEqual(plan["late_from"], "frame")
         self.assertAlmostEqual(plan["late_used_ms"], plan["late_ms"] + 30.0)
 
+    def test_the_reference_speed_can_be_corrected_without_touching_the_measured_value(self):
+        ss = self.state()
+        self.assertTrue(ss.set_reference_speed(1, 480.5))
+        self.assertEqual((ss.timing_reference["1"]["speed_mm_s"], ss.timing_reference["1"]["measured_px_ms"]), (480.5, 5.0))
+        self.assertFalse(ss.set_reference_speed(1, 50.0))            # not a belt speed
+        ss.timing_reference = {}
+        self.assertFalse(ss.set_reference_speed(1, 480.0))           # no reference to correct
+
     def test_a_broken_distance_plan_falls_back_to_the_old_delay(self):
         ss = self.state()
         ss.timing_mode = bt.MODE_DISTANCE

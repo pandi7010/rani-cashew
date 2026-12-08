@@ -17,6 +17,7 @@ Owner: delays must never be tuned in ms again; no patchwork; one valve response;
   distance mode (RECALCULATE and the DIST cascade are off there). Without a reference the program refuses distance mode. Pulse length unchanged.
 - `fire_timing_*.csv`: + timing_mode, speed_used_mm_s, ratio, raw_ratio, speed_source, clamp_event, distance_mm, offset_mm, valve_response_ms,
   late_used_ms, computed_delay_ms.
+- "Reference speed ROI n" field on the page: corrects only the mm/s of the reference (for the slow-motion test); SET SPEED REFERENCE re-bases to the speed measured now.
 - `tools/migrate_timing.py`: table old / new delay (ms and mm), `--apply` writes the timing block (close the program first, copy of the config kept).
 
 Analysis of the run before this build (the program that was running was still the OLD build, started 14:52, so `fire_timing_*.csv` and
