@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -124,6 +125,13 @@ class Grader(unittest.TestCase):
         import cashew_cnn_grader as g
         import lane_tracker
         cls.g, cls.lane_tracker = g, lane_tracker
+        # SharedState loads and SAVES g.CFG_PATH: work on a copy, never on the owner's settings.
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        copy = os.path.join(tmp.name, "pneumatic_config.json")
+        shutil.copy(g.CFG_PATH, copy)
+        cls.addClassCleanup(setattr, g, "CFG_PATH", g.CFG_PATH)
+        g.CFG_PATH = copy
 
     def state(self):
         ss = self.g.SharedState(["GOOD_CASHEW"])

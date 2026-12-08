@@ -4,6 +4,20 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (24): A unit test overwrote pneumatic_config.json (fixed, values restored)
+
+- Cause: `tests/test_belt_timing.py` (reference speed test, commit 1a8468e) called `set_reference_speed()`, which saves to the REAL
+  `pneumatic_config.json`. Every test run since about 16:08 wrote test values: all delays 111 ms, all distances 200 mm, a fake speed reference
+  (5.0 px/ms), class confidences cut to one class.
+- Fix: those tests now work on a temporary copy of the config. Checked: the config is byte-identical before and after the 278 tests.
+- Restored: delays = the values read from your file today before the damage (15:32 / 15:59); distances = the same as the committed file;
+  class confidences = committed values (all 50); timing = OLD ms mode, no reference, offsets 0, valve response 0. Other settings were not affected.
+- Not certain: a delay, distance or confidence changed by hand after 15:59 today would not be in the restored values. No cashew was graded
+  after 15:27. **Check the Pneumatic page before START.**
+- `tools/migrate_timing.py --apply` now needs `--force` (the config already has an empty timing block).
+
+---
+
 ## 2026-12-08 (23): Coil-image ejector output (the fire path never waits for Modbus)
 
 Owner: fix the Modbus traffic jam, software only. Built `relay_image_output.py` (design and facts in PLAN.md 13.1), config `relay_engine`
