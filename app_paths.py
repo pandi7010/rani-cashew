@@ -1,6 +1,10 @@
 """All file locations of the grader, relative to this folder (never to the current directory)."""
+import atexit
 import logging
 import logging.handlers
+import shutil
+import sys
+import tempfile
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -17,7 +21,21 @@ FULL_FRAME_DIR = BASE_DIR / "cnn_final" / "golden_full_frame"
 ASSETS_DIR = BASE_DIR / "assets"
 NAV_ICONS_DIR = ASSETS_DIR / "nav_icons"
 RUNS_DIR = BASE_DIR / "runs"
-LOGS_DIR = BASE_DIR / "logs"
+
+
+def _logs_dir() -> Path:
+    """logs/ for the program. A unit test run gets a temporary folder, so tests never write into the real logs."""
+    main = sys.modules.get("__main__")
+    runner = (getattr(getattr(main, "__spec__", None), "name", "") or "").split(".")[0]
+    script = getattr(main, "__file__", "") or ""
+    if runner not in ("unittest", "pytest") and not (script and Path(script).resolve().parent == BASE_DIR / "tests"):
+        return BASE_DIR / "logs"
+    folder = tempfile.mkdtemp(prefix="gsn_test_logs_")
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    return Path(folder)
+
+
+LOGS_DIR = _logs_dir()
 CAPTURES_DIR = BASE_DIR / "captures"                     # captures/undefined/<date>/, captures/double/<date>/ (not in git)
 DETECTS_DIR = BASE_DIR / "detects"                       # detects/<class or grade>/<date>/: every fired cashew (not in git)
 AUTO_LABELER_SCRIPT = BASE_DIR / "ai_auto_labeler.py"

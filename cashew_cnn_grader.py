@@ -3452,13 +3452,14 @@ class App(tk.Tk):
 
         machine = tk.Frame(p_prod, bg=ui.PANEL, highlightthickness=1, highlightbackground=ui.BORDER)
         machine.pack(fill=tk.X)
-        self.start_btn = ui.EngineButton(machine, ui.PANEL, command=self._on_start_stop)
+        self.start_btn = ui.EngineButton(machine, ui.PANEL, command=self._on_start_stop,
+                                         needs_hold=lambda: self.shared_state.phase == "RUNNING")
         self.start_btn.pack(side=tk.LEFT, padx=(18, 6), pady=2)
         ops = tk.Frame(machine, bg=ui.PANEL)
         ops.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(6, 18), pady=18)
         self.lbl_machine_state = tk.Label(ops, text="STOPPED", font=(F, ui.F_HEAD, "bold"), fg=ui.BAD, bg=ui.PANEL, anchor="w")
         self.lbl_machine_state.pack(fill=tk.X)
-        tk.Label(ops, text="RUNNING = grading fires the valves. STOPPED = nothing fires from grading. The program always opens STOPPED.", font=(F, -11), fg=ui.MUTED, bg=ui.PANEL,
+        tk.Label(ops, text="RUNNING = grading fires the valves. STOPPED = nothing fires from grading. To STOP, hold the button for 1 second. The program always opens STOPPED.", font=(F, -11), fg=ui.MUTED, bg=ui.PANEL,
                  anchor="w", justify="left", wraplength=330).pack(fill=tk.X, pady=(2, 10))
         row = tk.Frame(ops, bg=ui.PANEL)
         row.pack(fill=tk.X, pady=(0, 8))
@@ -5193,6 +5194,9 @@ except Exception as e:
             self.video_label.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
 
     def _set_phase(self, phase):
+        if self.shared_state.phase == "RUNNING":      # DRAW / SET LINE used to end RUNNING without a word
+            messagebox.showwarning("Stop first", "Press STOP before changing the ROI or the Decision line.")
+            return
         with self.shared_state.lock:
             self.shared_state.phase = phase
 
@@ -6316,11 +6320,13 @@ except Exception as e:
         elif hasattr(self.controller, 'set_relay'):
             self.controller.set_relay(42, state)
 
-    def _on_start_stop(self):
+    def _on_start_stop(self, source="code"):
+        """source: "mouse ... at (x, y)" from the Home button (there is no keyboard key for it), "code" otherwise."""
         ph = self.shared_state.get_processing_state()["phase"]
         if ph == "RUNNING":
             self.shared_state.phase = "READY"
-            self.relay_output.cancel_pending()      # STOPPED: nothing fires from grading, also not what was still waiting
+            cancelled = self.relay_output.cancel_pending()      # STOPPED: nothing fires from grading, also not what was still waiting
+            log.warning("STATE: RUNNING -> STOPPED, START/STOP from %s, %d waiting pulse(s) cancelled", source, cancelled)
         elif ph == "READY" and self.ejector_check.busy():
             messagebox.showwarning("Ejector check", "The ejector check is running. Stop it first.")
         elif ph == "READY" and getattr(self, "is_training", False):
@@ -6330,6 +6336,7 @@ except Exception as e:
             st = self.shared_state.get_processing_state()
             if st["roi1"] and st["roi2"] and st["line_pos"] is not None and st["line_pos2"] is not None:
                 self.shared_state.phase = "RUNNING"
+                log.warning("STATE: STOPPED -> RUNNING, START/STOP from %s", source)
             else:
                 messagebox.showwarning("Incomplete", "Please draw ROI1, ROI2 and set the Decision Line (of both ROIs when they are not linked) in Vision Setup.")
 

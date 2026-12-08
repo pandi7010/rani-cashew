@@ -4,6 +4,19 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (26): START / STOP logging, hold 1 s to stop (fix 1, approved)
+
+- `grader.log`: every START / STOP as `STATE: ... START/STOP from mouse click / mouse held 1 s at (x, y)` or `from code`. There is no keyboard key for it
+  (never takes the focus), so "keyboard" cannot occur. A touch screen shows as mouse. A STOP press that was too short is logged as `STOP press ignored`.
+- STOP: hold the Home button for 1 second; letting go or moving off it cancels. START is still one click. A double click starts once.
+- DRAW / SET LINE are refused while RUNNING.
+- ALL RELAYS OFF stays instant, but it only switches the coils off: grading stays RUNNING. The program reads no PLC / physical stop input.
+- Unit tests log into a temporary folder (`app_paths._logs_dir`); the self-test also keeps `detects/` in its temporary folder.
+
+Test on the machine: START, click STOP once (stays RUNNING), hold it 1 s (STOPPED), then look for the STATE lines in `logs/grader.log`. Restart the program first.
+
+---
+
 ## 2026-12-08 (25): Unexpected STOPPED, and cashews lost at the ROI edges (analysis + proposed patches, NOT applied)
 
 ### Problem 1: STATE STOPPED

@@ -7,7 +7,9 @@ menu icons, a narrower right column for the 1920 px screen.
 All round shapes (start/stop button, EXIT / SHUTDOWN, lane LEDs, status dots) are drawn
 here with Pillow at 4x size and scaled down, so they are smooth. No external images.
 """
+import logging
 import os
+import time
 import tkinter as tk
 
 import numpy as np
@@ -464,16 +466,64 @@ class EngineButton(ImageButton):
     """MACHINE START / STOP push button. Green ring = running, red ring = stopped.
 
     Accepts the config(text=..., state=..., command=...) calls of the previous start button.
+
+    GSN_V21: command(source) gets a text saying where the press came from. While needs_hold() is True (RUNNING) a click
+    does nothing: the button has to be held down for HOLD_MS. It is mouse / touch only and never takes the keyboard focus.
     """
 
-    def __init__(self, parent, bg, command=None):
+    HOLD_MS = 1000
+
+    def __init__(self, parent, bg, command=None, needs_hold=None):
         super().__init__(parent, bg, command)
+        self.needs_hold = needs_hold or (lambda: False)
+        self._hold = None                   # (after job, time of the press, pointer position)
+        self._source = ""
+        tk.Label.config(self, takefocus=0)
+        self.bind("<ButtonRelease-1>", self._let_go)
         self._text = "START RUNNING"
         self._running = False
         self._show()
 
     def _variant(self):
         return (self._running,)
+
+    def _click(self, event=None):
+        if not self._enabled or self._pressed:          # a second click while the first is still on its way is ignored
+            return
+        where = "(%s, %s)" % (getattr(event, "x_root", "?"), getattr(event, "y_root", "?"))
+        self._pressed = True
+        self._show()
+        if self.needs_hold():
+            self._hold = (self.after(self.HOLD_MS, self._held), time.monotonic(), where)
+        else:
+            self._source = f"mouse click at {where}"
+            self.after(150, self._release)
+
+    def _held(self):
+        where, self._hold = self._hold[2], None
+        self._source = f"mouse held {self.HOLD_MS / 1000:g} s at {where}"
+        self._release()
+
+    def _let_go(self, event=None, why="released"):
+        if self._hold is None:
+            return
+        job, since, where = self._hold
+        self._hold, self._pressed = None, False
+        self.after_cancel(job)
+        self._show()
+        logging.getLogger("grader").warning("STOP press ignored (%s after %.0f ms, mouse at %s): hold the button %g s to stop",
+                                            why, (time.monotonic() - since) * 1000, where, self.HOLD_MS / 1000)
+
+    def _set_hover(self, value):
+        if not value:
+            self._let_go(why="pointer left the button")
+        super()._set_hover(value)
+
+    def _release(self):
+        self._pressed = False
+        self._show()
+        if self.command:
+            self.command(self._source)
 
     def _make(self, hover, pressed):
         return engine_button_image(self._running, hover, pressed)
