@@ -4,6 +4,15 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (35): p10 applied (commit 3da85e9)
+
+Applied at 20:04 after the grader had been STOPPED for 3 minutes. Full tests: 298 OK. Self-test: exit 0, no traceback, settings files untouched.
+After that the NECK label was shortened (the first text pushed its input field off the panel; syntax checked only).
+**Takes effect when the program is restarted.** Not yet checked: the lower part of the page (TESTA SMALL row, allowance switch, save) and the allowance in the grading
+loop; this runs at the next STOP. Not tested on the machine.
+
+---
+
 ## 2026-12-08 (34): Second W320 ejector "W320 (1)" (proposal NOT applied)
 
 **Today's W320 pulses** (actual pulse times in grader.log, 15:17 to 19:47):
