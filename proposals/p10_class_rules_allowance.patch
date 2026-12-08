@@ -1,5 +1,5 @@
 diff --git a/cashew_cnn_grader.py b/cashew_cnn_grader.py
-index 983b359..064e3a8 100644
+index 983b359..5be84cc 100644
 --- a/cashew_cnn_grader.py
 +++ b/cashew_cnn_grader.py
 @@ -57,6 +57,7 @@ from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +10,16 @@ index 983b359..064e3a8 100644
  import grading_config
  import lane_tracker
  from lane_tracker import LaneTracker, Detection, crossing_time, track_speed
-@@ -1661,11 +1662,11 @@ class ProcessingThread(threading.Thread):
+@@ -852,6 +853,8 @@ class SharedState:
+                 self.link_lines = bool(cfg.get("link_lines", True))
+                 self.line2_x_full, self.line2_y_full = cfg.get("line2_x_full"), cfg.get("line2_y_full")
+                 self.grading = grading_config.merged(cfg.get("grading"))
++                if "per_class" not in (cfg.get("grading") or {}):      # first start after the upgrade
++                    self.grading["per_class"] = grading_config.carried_per_class(self.grading["priority"], self.class_confs)
+                 self.capture_cfg = production_capture.merged_config(cfg.get("production_capture"))
+                 self.no_fire = [str(n) for n in cfg.get("no_fire", relay_mapping.NO_FIRE_DEFAULT)]
+                 self.flow_direction = fg.valid_flow(cfg.get("flow_direction", fg.RIGHT_TO_LEFT))
+@@ -1661,11 +1664,13 @@ class ProcessingThread(threading.Thread):
                      def_px, max_px = self._calculate_defect_area(crop, color_thresh=cv_cfg.get("ww_color_thresh", 85)), cv_cfg.get("ww_defect_size_px", 16)
                  if def_px < max_px:
                      cnn_name = "GOOD_CASHEW"
@@ -24,15 +33,13 @@ index 983b359..064e3a8 100644
 +            if normalize_name(cnn_name) in skin or decision.class_rule(grading.get("per_class"), cnn_name).get("allow_mm"):
 +                x1, y1, x2, y2 = data["box"]
 +                data["defect_px"] = defect_size.measure_px(clean_frame[y1:y2, x1:x2], grading.get("segmentation"))
++            data["below_class_conf"] = cnn_conf < decision.frame_floor(
++                cnn_name, grading.get("voting"), grading.get("per_class"), grading.get("good_classes"))
              self.registry.id_for(cnn_name, register=True)
              data["cnn"], data["cnn_conf"] = cnn_name, float(cnn_conf)
              if not data["edge_cut"] and not data.get("partial") and wanted:     # no partial views for training
-@@ -1714,17 +1715,35 @@ class ProcessingThread(threading.Thread):
-         first = trk.path[0]
-         past_at_first = fg.progress(flow, line, first[1], first[2])
-         votes = [decision.FrameVote(f["t"], f["cnn"], f["cnn_conf"], f["yolo"], f["yolo_conf"], f["view"],
--                                    not f["edge_cut"] and not f.get("below_class_conf"))
-+                                    not f["edge_cut"])
+@@ -1717,14 +1722,37 @@ class ProcessingThread(threading.Thread):
+                                     not f["edge_cut"] and not f.get("below_class_conf"))
                   for f in trk.frames]
          v_dict = dict(grading.get("voting", {}))
 -        if "good_cashew" in state.get("class_confs", {}):
@@ -60,15 +67,20 @@ index 983b359..064e3a8 100644
 +        allow = decision.class_rule(per_class, d.result).get("allow_mm")
 +        # Only a plain "this defect was seen": a piece next to skin, a combination rule etc. are not allowed through.
 +        if allow and defect_mm is not None and d.reason == "defect_seen" and defect_mm <= allow:
-+            was, d = d.result, judge(per_class, [d.result])
-+            allowed = [was]
-+            changed_by.append(f"ALLOWANCE {was} {defect_mm:.1f}<={allow:g}mm ->{d.result}")
++            passed = judge(per_class, [d.result])
++            what = f"{d.result} {defect_mm:.1f}<={allow:g}mm"
++            if grading.get("allowance_mode") == "ACTIVE":
++                allowed = [d.result]
++                d = passed
++                changed_by.append(f"ALLOWANCE {what} ->{passed.result}")
++            else:                   # SHADOW: noted only, the decision stays
++                changed_by.append(f"WOULD BE {passed.result} BY ALLOWANCE ({what})")
 +        for note in changed_by:
 +            log.info("%s %s", trk.id, note)
          # Time already gone since the line (a cashew first seen after it, or one that had to show first that it moves
          # with the belt): taken off the delay. Measured from where the cashew is NOW.
          belt = self._belt_px_ms(rid)
-@@ -1744,6 +1763,7 @@ class ProcessingThread(threading.Thread):
+@@ -1744,6 +1772,7 @@ class ProcessingThread(threading.Thread):
              self.shared_state.count_engine("view" if note == decision.VIEW_NOT_ROLLED else "shape")
          if d.reason == decision.NOT_ROLLED:
              self.shared_state.count_engine("view")
@@ -76,7 +88,7 @@ index 983b359..064e3a8 100644
          # Size only from frames with the whole cashew inside; none: the partial ones, and the log says so.
          full = [f["feat"] for f in trk.frames if f["feat"] and not f.get("partial")]
          size_feats = full or feats
-@@ -1849,7 +1869,7 @@ class ProcessingThread(threading.Thread):
+@@ -1849,16 +1878,16 @@ class ProcessingThread(threading.Thread):
  
          if fire_result == "SCHEDULED":      # one picture of every fired cashew, in detects/<class or grade>/<date>/
              good = d.result == decision.GOOD
@@ -85,8 +97,10 @@ index 983b359..064e3a8 100644
              best = detect_capture.best_frame(trk.frames, wanted, decision.canonical)
              self.detect_capture.on_fired(trk.id, grade if good else d.result, relay, best.get("crop_img") if best else None)
  
-@@ -1858,7 +1878,7 @@ class ProcessingThread(threading.Thread):
-                                  {"would": "; ".join(shadow), "result": d.result, "relay": relay})
+         # Production capture: uncertain cashews, rejects and a few good ones go to the inbox (never waits).
+         self.capture.on_decision(trk.id, rid, "ACCEPT" if d.result == decision.GOOD else "REJECT", d.reason,
+-                                 {"would": "; ".join(shadow), "result": d.result, "relay": relay})
++                                 {"would": "; ".join(x for x in shadow if x not in changed_by), "result": d.result, "relay": relay})
          speed = track_speed(trk.path, flow)
          t_cross = crossing_time(trk.path, flow, line)
 -        trk.info.update(label=label, relay=relay, result=d.result)
@@ -94,7 +108,7 @@ index 983b359..064e3a8 100644
          why = d.reason.split(":")[0].split(" ")[0]
          why = "LOST_OVER_LIMIT" if why.startswith("LOST_") else why
          count_keys = [d.result] + ([f"UNDEFINED: {why}"] if d.result == decision.UNDEFINED else [])
-@@ -1953,6 +1973,7 @@ class ProcessingThread(threading.Thread):
+@@ -1953,6 +1982,7 @@ class ProcessingThread(threading.Thread):
              "relay": relay,
              "length_mm": mm_length,
              "width_mm": mm_width,
@@ -102,7 +116,7 @@ index 983b359..064e3a8 100644
              "grade": grade,
              "colour": colour,
              "summary": concluding_summary,
-@@ -4024,43 +4045,8 @@ class App(tk.Tk):
+@@ -4024,43 +4054,8 @@ class App(tk.Tk):
              ttk.Combobox(sz_grid, textvariable=t2_var, values=[0] + list(range(21,41)), width=3).grid(row=i+1, column=4, padx=5, pady=2)
              self.sz_vars[f"T2_Act_{sz}"] = t2_var
  
@@ -148,7 +162,7 @@ index 983b359..064e3a8 100644
  
          ui.FlatButton(sort_inner, "SAVE SORTING CONFIG", command=self._save_program, kind="primary", height=38, width=320, font=(ui.FONT, -13, "bold")).pack(pady=12)
  
-@@ -6044,16 +6030,6 @@ except Exception as e:
+@@ -6044,16 +6039,6 @@ except Exception as e:
              log.exception("Could not save the size configuration")
              messagebox.showerror("Save Error", f"Configuration NOT saved: {e}")
  
@@ -165,7 +179,25 @@ index 983b359..064e3a8 100644
      def _add_priority_logic(self):
          vals = [v.get() for v in self.prio_vars] + [self.final_grade_var.get()]
          self.logic_tree.insert("", "end", values=vals)
-@@ -6580,6 +6556,28 @@ except Exception as e:
+@@ -6539,6 +6524,7 @@ except Exception as e:
+                      ).pack(side=tk.RIGHT, padx=(8, 8), ipady=4)
+             var.trace_add("write", changed)
+             self.grading_vars[(section, key)] = var
++            return row.winfo_children()[0]
+ 
+         def switch(body, label, var, note=""):
+             row = tk.Frame(body, bg=ui.PANEL)
+@@ -6569,7 +6555,8 @@ except Exception as e:
+         number(body, "voting", "neck_min_frames", "GOOD: NECK view in at least (M)", "frames")
+         tk.Label(body, text="M = 0: the not-rolled rule is on hold. A cashew whose NECK was never seen is still written to the log as \"would be not rolled\".",
+                  font=(F, ui.F_SMALL), fg=ui.MUTED, bg=ui.PANEL, justify="left", anchor="w", wraplength=500).pack(fill=tk.X, pady=(0, 6))
+-        number(body, "voting", "neck_weight", "TESTA vote from a NECK frame counts as", "frames")
++        self.lbl_neck_weight = number(body, "voting", "neck_weight", "TESTA vote from a NECK frame counts as", "frames")
++        self._show_neck_weight_state(g["views"]["rules"])
+         number(body, "voting", "rejection_conf", "REJECTION (CNN): confidence at least", "0 - 1")
+         number(body, "voting", "rejection_min_frames", "REJECTION (CNN): in at least", "frames")
+         number(body, "rules", "min_object_mm", "Ignore objects smaller than (0 = off)", "mm")
+@@ -6580,6 +6567,31 @@ except Exception as e:
          switch(body, "One defect frame blocks GOOD", self.single_defect_var,
                 "ON: a single defect frame (below the frame limit) makes the cashew Undefined. OFF: it is ignored.")
  
@@ -190,11 +222,27 @@ index 983b359..064e3a8 100644
 +                         ).grid(row=r, column=c, padx=6, pady=2, ipady=3)
 +                var.trace_add("write", changed)
 +                self.class_rule_vars[(name, key)] = var
++        self.allowance_active_var = tk.BooleanVar(value=g.get("allowance_mode") == "ACTIVE")
++        switch(body, "Allowance ACTIVE (it changes decisions)", self.allowance_active_var,
++               "OFF = SHADOW: the defect size is measured and logged, with \"would be GOOD by allowance\"; nothing changes. 0 mm = off.")
 +
          body = panel(cols[0], "PRIORITY (highest first)", "Before this list: tracking faults and DOUBLE go to the reject relay, REJECTION to its ejector (or the reject relay); skin together with another defect is UPW.")
          prio = tk.Frame(body, bg=ui.PANEL)
          prio.pack(fill=tk.X)
-@@ -6703,15 +6701,20 @@ except Exception as e:
+@@ -6689,6 +6701,12 @@ except Exception as e:
+         tk.Label(bar, text="Saved with the settings file pneumatic_config.json (block \"grading\").", font=(F, ui.F_SMALL), fg=ui.MUTED,
+                  bg=ui.PANEL).pack(side=tk.LEFT, padx=16)
+ 
++    def _show_neck_weight_state(self, rules):
++        """Without NECK limits no frame is ever NECK, so the NECK vote does nothing: say it next to the field."""
++        active = bool((rules or {}).get("NECK"))
++        self.lbl_neck_weight.config(text="TESTA vote from a NECK frame counts as" + ("" if active else "  (inactive: no view limits)"),
++                                    fg=ui.TEXT if active else ui.MUTED)
++
+     def _apply_grading_settings(self):
+         g = copy.deepcopy(self.shared_state.grading)
+         ints = {"defect_min_frames", "good_min_frames", "neck_min_frames", "neck_weight", "rejection_min_frames",
+@@ -6703,15 +6721,20 @@ except Exception as e:
                          raise ValueError(f"{key} must be a whole number")
                      value = int(value)
                  g[section][key] = value
@@ -213,13 +261,22 @@ index 983b359..064e3a8 100644
 +                if not text:
 +                    continue
 +                value = float(text)
-+                if value <= 0 or (key == "conf" and value > 1) or (key == "min_frames" and value != int(value)):
++                if value < 0 or (value == 0 and key != "allow_mm") or (key == "conf" and value > 1) or (key == "min_frames" and value != int(value)):
 +                    raise ValueError(f"{name} {key}: {text}")
 +                per_class.setdefault(name, {})[key] = int(value) if key == "min_frames" else value
 +            g["per_class"] = per_class
              rules = {view: {} for view in view_features.VIEWS}
              for view in view_features.VIEWS:
                  for name in view_features.FEATURES:
+@@ -6728,6 +6751,8 @@ except Exception as e:
+         g["voting"]["single_defect_blocks_good"] = bool(self.single_defect_var.get())
+         g["priority"] = list(self.priority_list.get(0, tk.END))
+         g["views"]["rules"] = rules
++        g["allowance_mode"] = "ACTIVE" if self.allowance_active_var.get() else "SHADOW"
++        self._show_neck_weight_state(rules)
+         g["views"]["show_values"] = bool(self.show_values_var.get())
+         g["frame_log"]["enabled"] = bool(self.frame_log_var.get())
+         with self.shared_state.lock:
 diff --git a/cashew_log.py b/cashew_log.py
 index 25c2492..760af13 100644
 --- a/cashew_log.py
@@ -234,7 +291,7 @@ index 25c2492..760af13 100644
                "grade", "relay", "fire", "late", "shadow"]
  
 diff --git a/decision.py b/decision.py
-index 2d9619a..d5a37ca 100644
+index 2d9619a..06def14 100644
 --- a/decision.py
 +++ b/decision.py
 @@ -51,6 +51,8 @@ PIECE_CLASSES_DEFAULT = ["PKW2", "PKW1"]
@@ -246,7 +303,7 @@ index 2d9619a..d5a37ca 100644
  DOUBLE_CLASS = "DOUBLE"         # CNN class "two cashews stuck together": always the reject ejector (besides the size rule)
  REJECT_CLASSES_DEFAULT = ["EDGECUT"]    # classes that always go to the reject ejector under their own name (owner, 2026-10-09)
  NOISE = "NOISE"                 # a tiny short-lived detection that was not a cashew: logged, never counted or fired
-@@ -127,10 +129,18 @@ def _blank(name) -> bool:
+@@ -127,10 +129,32 @@ def _blank(name) -> bool:
      return normalize_name(name) in ("", "none", "-", "any")
  
  
@@ -258,6 +315,20 @@ index 2d9619a..d5a37ca 100644
 +    return next((rule for c, rule in (per_class or {}).items() if normalize_name(c) == key), {})
 +
 +
++def frame_floor(name, voting=None, per_class=None, good_classes=None) -> float:
++    """A frame below this confidence gives NO vote at all, neither for its class nor for GOOD (owner, 2026-10-14).
++    The class's own value, otherwise the global one that belongs to it."""
++    v = {**VOTING_DEFAULTS, **(voting or {})}
++    own = class_rule(per_class, name).get("conf")
++    if own is not None:
++        return own
++    key = normalize_name(canonical(name)) if name else ""
++    if key == normalize_name(REJECTION):
++        return v["rejection_conf"]
++    good = good_classes if good_classes is not None else GOOD_CLASSES_DEFAULT
++    return v["good_conf"] if key in {normalize_name(c) for c in list(good) + ["GOOD", "GOOD_CASHEW"]} else v["defect_conf"]
++
++
  def decide(votes: List[FrameVote], voting: Optional[dict] = None, priority: Optional[List[str]] = None,
             good_classes=None, skin_classes=None, combination_rules=None, double: bool = False,
             appeared_after_line: bool = False, stuck: bool = False, lost_ms: float = 0.0, max_lost_ms: float = 300.0,
@@ -266,7 +337,7 @@ index 2d9619a..d5a37ca 100644
      """view_engine: ACTIVE = GOOD needs the NECK view; SHADOW = it is only noted in `shadow`; OFF = not checked."""
      v = {**VOTING_DEFAULTS, **(voting or {})}
      priority = [normalize_name(c) for c in (priority if priority is not None else PRIORITY_DEFAULT)]
-@@ -162,7 +172,7 @@ def decide(votes: List[FrameVote], voting: Optional[dict] = None, priority: Opti
+@@ -162,7 +186,7 @@ def decide(votes: List[FrameVote], voting: Optional[dict] = None, priority: Opti
          if key in good_set:
              if conf >= v["good_conf"]:
                  d.good_frames += 1
@@ -275,7 +346,7 @@ index 2d9619a..d5a37ca 100644
              weight = v["neck_weight"] if (f.view == NECK and key in skin_set) else 1
              weighted[key] = weighted.get(key, 0) + weight
      d.seen = {display[k]: n for k, n in weighted.items()}
-@@ -184,7 +194,7 @@ def decide(votes: List[FrameVote], voting: Optional[dict] = None, priority: Opti
+@@ -184,7 +208,7 @@ def decide(votes: List[FrameVote], voting: Optional[dict] = None, priority: Opti
      if rejection_frames >= v["rejection_min_frames"]:
          return done(REJECTION, "rejection_seen", True)
  
@@ -321,27 +392,55 @@ index 0000000..153fc93
 +    _, (w, h), _ = cv2.minAreaRect(max(contours, key=cv2.contourArea))
 +    return float(max(w, h)) or None
 diff --git a/grading_config.py b/grading_config.py
-index 83950f5..75ed96b 100644
+index 83950f5..bd1b888 100644
 --- a/grading_config.py
 +++ b/grading_config.py
-@@ -26,6 +26,8 @@ def defaults() -> dict:
+@@ -26,6 +26,9 @@ def defaults() -> dict:
          "segmentation": dict(segmentation.DEFAULTS),
          "tracker": dict(lane_tracker.DEFAULTS),
          "frame_log": {"enabled": True, "keep_days": 7},
 +        # {class: {"conf": 0-1, "min_frames": n, "allow_mm": mm}}, each optional. Empty = global values, no allowance.
 +        "per_class": {},
++        "allowance_mode": "SHADOW",     # SHADOW: defect size measured and logged only. ACTIVE: it changes decisions.
          # Inspection engines (OFF / SHADOW / ACTIVE) and the fixed rules of the 5-track machine.
          "engines": dict(engines.ENGINE_DEFAULTS),
          "shape": dict(engines.SHAPE_DEFAULTS),
+@@ -36,6 +39,25 @@ def defaults() -> dict:
+     }
+ 
+ 
++# Owner, 2026-12-08: the start value of the size allowance. Every other class: off.
++ALLOWANCE_START_MM = {"TESTA SMALL": 2.0}
++
++
++def carried_per_class(priority, class_confs) -> dict:
++    """The per-class table for a settings file written before it existed: the old per-class confidences (percent),
++    so nothing changes on the upgrade. Critical classes and GOOD have no row."""
++    skip = {decision.normalize_name(c) for c in decision.CRITICAL_CLASSES + ["GOOD", "GOOD_CASHEW"]}
++    old = {decision.normalize_name(k): v for k, v in (class_confs or {}).items()}
++    out = {}
++    for name in priority:
++        key = decision.normalize_name(name)
++        if key not in skip:
++            out[name] = {"conf": float(old.get(key, 50)) / 100.0}
++            if name in ALLOWANCE_START_MM:
++                out[name]["allow_mm"] = ALLOWANCE_START_MM[name]
++    return out
++
++
+ def merged(stored) -> dict:
+     """Defaults overlaid with the stored values (stored keys win; unknown keys are kept)."""
+     out = defaults()
 diff --git a/tests/test_class_rules.py b/tests/test_class_rules.py
 new file mode 100644
-index 0000000..0c4fe71
+index 0000000..cf3e1cc
 --- /dev/null
 +++ b/tests/test_class_rules.py
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,44 @@
 +import unittest
 +
 +import decision
++import grading_config
 +
 +GOOD = ["GOOD_CASHEW"]
 +
@@ -368,6 +467,16 @@ index 0000000..0c4fe71
 +    def test_allowed_class_goes_on_to_size_grading(self):
 +        votes = frames(*[("TESTA SMALL", 0.9)] * 3)
 +        self.assertEqual(self.run_decide(votes, None, GOOD + ["TESTA SMALL"]), decision.GOOD)
++
++    def test_upgrade_keeps_the_old_confidences(self):
++        table = grading_config.carried_per_class(decision.PRIORITY_DEFAULT, {"testa small": 90, "white_dw": 50})
++        self.assertEqual(table["TESTA SMALL"], {"conf": 0.9, "allow_mm": 2.0})
++        self.assertEqual(table["WHITE_DW"], {"conf": 0.5})
++        self.assertNotIn("TESTA", table)
++        self.assertNotIn("UPW", table)
++        self.assertEqual(decision.frame_floor("TESTA SMALL", None, table), 0.9)
++        self.assertEqual(decision.frame_floor("UPW", None, table), 0.5)
++        self.assertEqual(grading_config.defaults()["allowance_mode"], "SHADOW")
 +
 +
 +if __name__ == "__main__":

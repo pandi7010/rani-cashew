@@ -1,0 +1,43 @@
+diff --git a/cashew_cnn_grader.py b/cashew_cnn_grader.py
+index 5be84cc..e1fe050 100644
+--- a/cashew_cnn_grader.py
++++ b/cashew_cnn_grader.py
+@@ -1821,7 +1821,11 @@ class ProcessingThread(threading.Thread):
+             colour_taught = colour is not None
+             if not colour_taught:           # no threshold yet: what the CNN voted, only to show a "would be"
+                 colour = colour_size.SW if sw_votes * 2 > d.good_frames else colour_size.WW
+-            size_grade, why = colour_size.grade_of(colour, mm_length, mm_width, mm_area, size_cfg.get("grades"))
++            offset = colour_size.length_offset(size_cfg, rid)
++            if offset:
++                shadow.append(f"LEN_OFFSET {offset:+.2f}")
++                changed_by.append(shadow[-1])
++            size_grade, why = colour_size.grade_of(colour, mm_length + offset, mm_width, mm_area, size_cfg.get("grades"))
+             trk.info["grade"] = size_grade
+             # A class the owner set to PASS (e.g. TESTA SMALL) is graded like GOOD; its name is kept for the display.
+             pass_name = decision.passed_class(d.votes, grading.get("good_classes"))
+@@ -2235,7 +2239,7 @@ class ProcessingThread(threading.Thread):
+         if measured:                        # what this cashew would get now: median length, colour value, grade
+             size_cfg = getattr(self, "_live_size_cfg", None) or {}
+             px_per_mm = px_per_mm_of(size_cfg, trk.roi)
+-            length = float(np.median([m["length_px"] for m in measured])) / px_per_mm
++            length = float(np.median([m["length_px"] for m in measured])) / px_per_mm + colour_size.length_offset(size_cfg, trk.roi)
+             values = colour_size.track_colour(measured)
+             which, value = colour_size.colour_of(values, size_cfg.get("colour"))
+             size_grade, why = colour_size.grade_of(which or colour_size.WW, length, 0.0, 0.0, size_cfg.get("grades"))
+diff --git a/colour_size.py b/colour_size.py
+index 65e06e6..5a62a96 100644
+--- a/colour_size.py
++++ b/colour_size.py
+@@ -139,6 +139,12 @@ def grade_of(colour, length_mm, width_mm, area_mm2, grades):
+     return min(fitting, key=lambda n: _distance(grades[n], length_mm)), ""
+ 
+ 
++def length_offset(size_cfg, rid) -> float:
++    """The owner's correction of one ROI's length in mm (size_config "length_offset_mm_1" / "_2"), added before the size
++    grade is chosen. 0 = none. The log keeps the measured length."""
++    return float((size_cfg or {}).get(f"length_offset_mm_{rid}") or 0.0)
++
++
+ def mapping_name(colour, grade):
+     """Name in the ejector mapping (the grade names are the mapping names: W240, SW210, BUDDS, SW_BUDDS)."""
+     return grade

@@ -4,6 +4,30 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (33): p10 approved with changes (waiting for STOPPED); W320 / W450 boundary and ROI length offset
+
+**p10, updated, NOT yet applied** (grader RUNNING): old confidences carried into the per-class table on the first start (TESTA SMALL 0.90, others 0.50; a frame below
+its value gives no vote, as before); allowance SHADOW until the switch is set ACTIVE; start value TESTA SMALL 2.0 mm, others off; the "old logic: not used" label goes
+with its card (it was the only one); NECK testa vote shows "(inactive: no view limits)". Replay of 5,851 cashews, old settings against carried table: 0 differ.
+Light tests on a copy: 52 OK. Full tests and self-test: after it is applied.
+
+**W320 / W450 boundary: 23.5 mm in both ROIs** (one table for both; px/mm 9.688 for both). Today, logged good cashews:
+
+| ROI | W320 | W450 | within 0.3 mm of 23.5 (of W320 + W450) | just below (W450) | just above (W320) | median length, all good |
+|---|---|---|---|---|---|---|
+| 1 | 727 | 552 | 139 (10.9 %) | 79 | 60 | 25.06 |
+| 2 | 691 | 420 | 155 (14.0 %) | 74 | 82 | 25.36 |
+
+**The offset's direction matters.** Taking length OFF ROI2 sends MORE cashews to W450: -0.2 / -0.3 / -0.4 mm would move 57 / 82 / 112 of ROI2's over 23.5 mm below it.
+Fewer in W450: +0.3 on ROI1 instead (79 move W450 -> W320, if ROI2 is the correct one), or the W320 minimum 23.0 on Colour & Size (ROI1 138, ROI2 111 move up).
+Which ROI reads correctly is not known: it needs a part of known length (or the same cashews) measured in both ROIs. The 0.3 mm difference is from mixed product and
+assumes both lanes get the same mix.
+
+**Proposal `proposals/p11_roi_length_offset.patch`** (after p10): `size_config.length_offset_mm_1` / `_2`, default 0, added to the length only for choosing the grade;
+the log keeps the measured length and notes LEN_OFFSET. No fields on the page yet. Syntax checked only. p9 touches the same line.
+
+---
+
 ## 2026-12-08 (32): TESTA SMALL: allowance, confidence and the NECK vote (proposal NOT applied)
 
 **Read-only findings**
