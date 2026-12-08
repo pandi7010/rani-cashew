@@ -1,0 +1,71 @@
+diff --git a/cashew_cnn_grader.py b/cashew_cnn_grader.py
+index 983b359..e8cd198 100644
+--- a/cashew_cnn_grader.py
++++ b/cashew_cnn_grader.py
+@@ -1490,7 +1490,7 @@ class ProcessingThread(threading.Thread):
+                 det.track.info["last"] = det.data
+             live = next((d.data for d in detections if d.track is not None and d.data.get("feat")), None)
+             for lost in tracker.dropped:        # disappeared before its line: LOST, nothing is fired
+-                if not lost.decided:
++                if not lost.decided and not self._decide_after_exit(lost, rid, lines[rid], state, t_ms):
+                     self._log_lost(lost, rid)
+             with self.shared_state.lock:
+                 self.shared_state.lane_speed[rid] = tracker.lane_speed
+@@ -2158,6 +2158,20 @@ class ProcessingThread(threading.Thread):
+         self.undefined_capture.forget(trk.id)
+         return True
+ 
++    def _decide_after_exit(self, trk, rid, line, state, t_ms) -> bool:
++        """A cashew that ran out of the ROI between two frames: it crossed the line unseen and is decided now, from what
++        was seen before, with the way it is already past the line taken off the delay. False: not such a cashew (LOST)."""
++        flow = state["flow"]
++        if line is None or not trk.info.get("left_roi") or trk.hits < lane_tracker.PROOF_HITS or fg.progress(flow, line, trk.cx, trk.cy) < 0:
++            return False
++        fraction = float(self.trackers[rid].params["stuck_speed_fraction"])
++        if not lane_tracker.moves_with_belt(trk, flow, self._belt_px_ms(rid), fraction):
++            return False
++        trk.info["waited"] = True           # _decide_track: compensate the time since the line
++        if not self._close_fragment(trk, rid, flow, "AFTER_EXIT"):
++            self._decide_track(trk, rid, line, state, t_ms)
++        return True
++
+     def _log_lost(self, trk, rid):
+         """A cashew that disappeared before its line (5-track: decision LOST). Counted and logged, never fired.
+         A fragment of another cashew (MERGED) or a tiny short-lived box (NOISE) is logged but is not a lost cashew."""
+diff --git a/tests/test_after_exit.py b/tests/test_after_exit.py
+new file mode 100644
+index 0000000..98754b5
+--- /dev/null
++++ b/tests/test_after_exit.py
+@@ -0,0 +1,31 @@
++import types
++import unittest
++from unittest import mock
++
++import cashew_cnn_grader as g
++import lane_tracker
++
++
++class DecideAfterExit(unittest.TestCase):
++    def run_it(self, cx, left_roi=True, hits=8, speed=4.5):
++        me = mock.MagicMock()
++        me._belt_px_ms.return_value = 4.5
++        me._close_fragment.return_value = False
++        me.trackers = {1: types.SimpleNamespace(params=dict(lane_tracker.DEFAULTS))}
++        path = [(1000.0 + 40 * i, 270 + speed * 40 * (hits - 1 - i), 300.0) for i in range(hits)]
++        trk = types.SimpleNamespace(info={"left_roi": left_roi} if left_roi else {}, hits=hits, cx=cx, cy=300.0, path=path)
++        done = g.ProcessingThread._decide_after_exit(me, trk, 1, 250, {"flow": "right_to_left"}, 2000.0)
++        return done, me._decide_track.called
++
++    def test_ran_out_past_the_line(self):
++        self.assertEqual(self.run_it(cx=-20.0), (True, True))
++
++    def test_not_these(self):
++        self.assertEqual(self.run_it(cx=-20.0, left_roi=False), (False, False))     # vanished, did not run out
++        self.assertEqual(self.run_it(cx=400.0), (False, False))                     # still before the line
++        self.assertEqual(self.run_it(cx=-20.0, hits=2), (False, False))             # too short to say anything
++        self.assertEqual(self.run_it(cx=-20.0, speed=0.2), (False, False))          # does not move with the belt
++
++
++if __name__ == "__main__":
++    unittest.main()

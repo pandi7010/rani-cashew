@@ -1,0 +1,119 @@
+diff --git a/cashew_cnn_grader.py b/cashew_cnn_grader.py
+index 983b359..b6a7ef2 100644
+--- a/cashew_cnn_grader.py
++++ b/cashew_cnn_grader.py
+@@ -40,6 +40,7 @@ from relay_image_output import ImageRelayOutput
+ from relay_output import RelayOutput, FIRST_EJECTOR, LAST_EJECTOR, REJECT_RELAY, RESULT_TEXT
+ import copy
+ from collections import OrderedDict
++import safety_ejectors
+ import segmentation
+ import view_features
+ import ui_theme as ui
+@@ -1828,6 +1829,8 @@ class ProcessingThread(threading.Thread):
+                 label = f"UNDEF no ejector ({d.result})"
+                 d.result = decision.UNDEFINED
+ 
++        safety = grading.get("safety")
++        relay = relay if relay is None else safety_ejectors.uncertain_target(safety, rid, relay, d.result == decision.UNDEFINED)
+         fire_result = ""
+         if relay is not None and 1 <= relay <= NUM_ACTUATORS:
+             d_ms, p_ms = self.shared_state.get_timing(relay)
+@@ -1847,6 +1850,15 @@ class ProcessingThread(threading.Thread):
+                 with self.fire_lock:
+                     self.fire_counts[int(cid)] = self.fire_counts.get(int(cid), 0) + 1
+ 
++        backup = safety_ejectors.backup_target(safety, rid, d.result, relay)
++        if backup is not None:      # its own pulse and its own fire_timing row (label "BACKUP ..."); nothing can tell if it caught anything
++            d_ms, p_ms = self.shared_state.get_timing(backup)
++            delay, plan = self._fire_plan(trk, rid, backup, flow, line, t_ms, d_ms, p_ms, late_ms, belt)
++            row = {"id": trk.id, "roi": rid, "label": f"BACKUP {label}", "comp_ms": late_ms, "delay_set_ms": d_ms, "belt_px_ms": belt, **plan}
++            sink = {"timing": row} if getattr(self.controller, "timing_sink", None) is not None else {}
++            result = self.controller.fire(backup, delay, p_ms, source=f"{trk.id} BACKUP {label}", **sink)
++            shadow.append(f"BACKUP:A{backup:02d} {result}")
++
+         if fire_result == "SCHEDULED":      # one picture of every fired cashew, in detects/<class or grade>/<date>/
+             good = d.result == decision.GOOD
+             wanted = ["GOOD_CASHEW", "GOOD", "SW", *(grading.get("good_classes") or [])] if good else [d.result]
+diff --git a/grading_config.py b/grading_config.py
+index 83950f5..420bb55 100644
+--- a/grading_config.py
++++ b/grading_config.py
+@@ -31,6 +31,8 @@ def defaults() -> dict:
+         "shape": dict(engines.SHAPE_DEFAULTS),
+         "double": dict(engines.DOUBLE_DEFAULTS),
+         "rules": dict(engines.RULE_DEFAULTS),
++        # Safety ejectors (owner). null / empty = off. Ejector numbers per ROI; classes by name.
++        "safety": {"backup_ejector": {"1": None, "2": None}, "backup_classes": [], "uncertain_ejector": {"1": None, "2": None}},
+         "avg_cashew_weight_g": 1.8,         # for kg/hr only (5-track default); sorting is not affected
+         "defaults_version": DEFAULTS_VERSION,
+     }
+diff --git a/safety_ejectors.py b/safety_ejectors.py
+new file mode 100644
+index 0000000..93c4653
+--- /dev/null
++++ b/safety_ejectors.py
+@@ -0,0 +1,28 @@
++"""Safety ejectors: a second (backup) pulse for chosen classes, and an own bin for undecided cashews.
++Both come only from the owner's settings (grading["safety"]); nothing is set by default."""
++from class_registry import normalize_name
++
++
++def _ejector(safety, key, roi):
++    """The ejector set for this ROI, or None (not set, or not an ejector of this ROI)."""
++    try:
++        relay = int((safety.get(key) or {}).get(str(roi)))
++    except (TypeError, ValueError):
++        return None
++    first = 1 if roi == 1 else 21
++    return relay if first <= relay < first + 20 else None
++
++
++def uncertain_target(safety, roi, relay, undefined):
++    """Where an UNDEFINED cashew goes: the uncertain ejector when set, otherwise unchanged (the reject ejector)."""
++    other = _ejector(safety or {}, "uncertain_ejector", roi) if undefined else None
++    return relay if other is None else other
++
++
++def backup_target(safety, roi, result, relay):
++    """The second ejector for this result, or None."""
++    safety = safety or {}
++    if normalize_name(result) not in {normalize_name(c) for c in safety.get("backup_classes") or []}:
++        return None
++    other = _ejector(safety, "backup_ejector", roi)
++    return None if other == relay else other
+diff --git a/tests/test_safety_ejectors.py b/tests/test_safety_ejectors.py
+new file mode 100644
+index 0000000..c09a586
+--- /dev/null
++++ b/tests/test_safety_ejectors.py
+@@ -0,0 +1,29 @@
++import unittest
++
++import grading_config
++import safety_ejectors as s
++
++SET = {"backup_ejector": {"1": 17, "2": 37}, "backup_classes": ["UPW", "OIL"], "uncertain_ejector": {"1": 18, "2": 38}}
++
++
++class Safety(unittest.TestCase):
++    def test_off_by_default(self):
++        off = grading_config.defaults()["safety"]
++        self.assertEqual(s.uncertain_target(off, 1, 1, True), 1)
++        self.assertIsNone(s.backup_target(off, 1, "UPW", 3))
++
++    def test_targets(self):
++        self.assertEqual(s.backup_target(SET, 1, "upw", 3), 17)
++        self.assertEqual(s.backup_target(SET, 2, "OIL", 27), 37)
++        self.assertIsNone(s.backup_target(SET, 1, "GOOD", 12))
++        self.assertEqual(s.uncertain_target(SET, 2, 21, True), 38)
++        self.assertEqual(s.uncertain_target(SET, 2, 22, False), 22)
++
++    def test_wrong_roi_is_refused(self):
++        bad = {**SET, "backup_ejector": {"1": 37, "2": 41}}
++        self.assertIsNone(s.backup_target(bad, 1, "UPW", 3))
++        self.assertIsNone(s.backup_target(bad, 2, "UPW", 23))
++
++
++if __name__ == "__main__":
++    unittest.main()

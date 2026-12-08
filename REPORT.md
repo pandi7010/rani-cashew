@@ -4,6 +4,70 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (28): W320 in the W450 bin, and what reaches the front (analysis + proposals, NOT applied)
+
+Data: trial from 17:50 (3,924 log rows, 3,460 fires, all SENT; CANCELLED 0, DROPPED 0). **The program had not been restarted (started 17:39): fix 1 and fix 2 were not active.**
+My self-tests ran on this PC at about 17:51 and 17:55-17:56 while cashews were running (fake PLC, but same graphics card); figures of those minutes may include that.
+
+### A. W320 -> W450 bin
+
+Settings: pulse **150 ms** (71 mm, not 200 ms), timing mode OLD ms (no speed reference). px/mm 9.688 both ROIs. Limits (mm): W180 30+, W210 28-30, W240 26-28,
+W320 23.5-26, W450 18-23.5, BUDDS <18; SW grades the same.
+
+| W320 cashews (863) | centred pulse, +-35 mm | worst case, +-70 mm |
+|---|---|---|
+| a W450 fire that close | 1 (0.1 %) | 52 (6 %) |
+| under an EARLIER ejector's pulse | 7 (0.8 %) | 135 (16 %) |
+
+A12 is before A13, so a W320 reaches A13 only if A12 missed it first: neighbours explain about 0-3 cashews in this run. The other direction is more likely
+(W450 passes A12: 0.7-24 % are under an earlier pulse).
+
+- 555 of 2,364 good cashews (23 %) are within 1 mm of 23.5; 147 are at 23.0-23.5 (W450). 56 of the 555 touched a lane side (old code, not flagged).
+- Repeatability: medians of odd / even frames differ 0.13 mm (p90 0.5 mm). Along the belt about +-0.2 mm.
+- **ROI2 reads 0.4 mm longer than ROI1** (median 25.47 / 25.09; W450 share 21 / 27 %). Check one object of known length in both ROIs. Which bin gets the wrong W320s, A13 or A33?
+
+Proposals: (1) after the calibration check, move the 23.5 limit yourself if borderline ones should be W320. (2) Pulse 100-120 ms only after distance mode is verified.
+(3) `p5_size_flags_neighbour.patch`: logs NEAR_LIMIT and NEIGHBOUR (nothing changes in firing); also `size_config.length_percentile` (default 50). I do not advise 70:
+it moves 80 W450 up to W320 but also 99 W320 up to W240+. Hysteresis has no meaning for one cashew seen once.
+
+### B. What reaches the front
+
+| Went | Count | Note |
+|---|---|---|
+| Real cashews never fired | **about 111 (3.1 %)** | |
+| - ran out of the ROI undecided (LOST) | 69 (1.9 %) | software, see below |
+| - at a lane side (BACKGROUND) | 35 (1.0 %) | fix 2, not active yet |
+| - NOISE rows that moved like a cashew | 7 (0.2 %) | |
+| NOISE "too small", moving | 23 | probably the ROI1 belt mark |
+| Fired but physically missed | not visible | the program has no sensor; about 2 % if your 5 % is the total |
+| To reject A01 / A21 (not front) | 155 | 115 too_few_frames |
+| PASS class (grade bins, not front) | 132 | TESTA SMALL 122, SW 10 |
+
+Of the unfired real ones, 9 had a critical class from YOLO in 2+ frames. Separately: 310 GOOD cashews (13 %) had one frame with a critical CNN vote (two are needed).
+
+**Cause of the 69:** with a full belt the loop falls to 19-27 fps, a cashew moves 160-220 px between graded frames, and the decision line (x 250) is only 225 px from the
+ROI exit (x 25). One late frame and it is gone before it is decided. 54 of 70 were last seen at x <= 300.
+`p3_decide_after_exit.patch` decides them from what was seen, with the delay shortened by the way already travelled (they fire roughly 10-20 mm earlier than usual).
+This also replaces "LOST to the uncertain bin": they get their real class.
+
+### Safety ejectors (`p4_safety_ejectors.patch`, core only; the Sorting Logic page controls come after your approval)
+
+`grading.safety`: backup ejector per ROI + backup classes, uncertain ejector per ROI. All empty = no change. A backup is its own pulse, "BACKUP ..." in fire_timing and
+`BACKUP:A17` in the cashew log. It changes the rule "one cashew = at most one fire": needs your yes.
+
+- **It cannot count what the backup caught.** The program does not know whether the first pulse missed. Count the backup bin by hand.
+- It helps only against physical misses, not against cashews never decided (that is p3) or classed GOOD.
+- **A17 / A37 delays are not tuned** (6961 ms, only 101 ms after A16; the others are about 400 ms apart). A18 / A38 look like calculated values too. Tune before use.
+  Are nozzles and bins fitted there?
+- Good neighbour risk is low: A17 is after all grade ejectors, so only missed cashews are still on the belt. About 785 extra pulses per 15 min (+23 %) use more air.
+- Uncertain bin: I advise keeping UNDEF on A01 / A21. A18 is 6 s further, with more position error and every ejector in between.
+
+Order: restart; p3; tune and test A17 / A37; p4 plus its page controls; p5 any time.
+
+Tested: each patch and all three together on a copy of the code, up to 299 tests OK (1 skipped there). Not tested: self-test with them, machine.
+
+---
+
 ## 2026-12-08 (27): Cashews slightly over a lane side are decided (fix 2, approved)
 
 - A box over a lane SIDE of its ROI (not entry / exit) votes and is measured when the cut is at most `edge_max_contact` = 0.78 of its length (synthetic shapes:

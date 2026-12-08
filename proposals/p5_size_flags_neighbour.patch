@@ -1,0 +1,48 @@
+diff --git a/cashew_cnn_grader.py b/cashew_cnn_grader.py
+index 983b359..77ca0fe 100644
+--- a/cashew_cnn_grader.py
++++ b/cashew_cnn_grader.py
+@@ -1056,6 +1056,7 @@ class ProcessingThread(threading.Thread):
+         self.belt_meter = belt_speed.BeltSpeedMeter()       # measured belt speed per lane (logging only)
+         self._run_since, self._run_line_written = None, False
+         self._clamp_state = {}
++        self._recent_fires = {}                     # ROI -> (id, ejector, crossing time) of the last fires, for the log
+         self._late_recent = deque(maxlen=50)        # late_ms of the last fires (shown on the Pneumatic page)
+         self._tracking_reset = threading.Event()
+         
+@@ -1753,7 +1754,9 @@ class ProcessingThread(threading.Thread):
+         sw_votes = sum(n for name, n in d.votes.items() if normalize_name(name) == "sw")
+ 
+         # Step (c2). Size: median over the frames, in mm. Colour: median LAB value inside the mask over the frames.
+-        mm_length = (med("length_px") or 0.0) / px_per_mm
++        # Length: the median of the frames, or the percentile the owner sets (a tilted cashew looks shorter).
++        mm_length = (float(np.percentile([x["length_px"] for x in size_feats], float(state["size_config"].get("length_percentile", 50))))
++                     if size_feats else 0.0) / px_per_mm
+         mm_width = (med("width_px") or 0.0) / px_per_mm
+         mm_area = (med("area_px") or 0.0) / px_per_mm ** 2
+         size_cfg = state["size_config"]
+@@ -1794,6 +1797,10 @@ class ProcessingThread(threading.Thread):
+                 colour = colour_size.SW if sw_votes * 2 > d.good_frames else colour_size.WW
+             size_grade, why = colour_size.grade_of(colour, mm_length, mm_width, mm_area, size_cfg.get("grades"))
+             trk.info["grade"] = size_grade
++            near = float(size_cfg.get("limit_flag_mm", 0.5))
++            if any(limit is not None and abs(mm_length - float(limit)) <= near
++                   for entry in (size_cfg.get("grades") or {}).values() for limit in (entry.get("l_min"), entry.get("l_max"))):
++                shadow.append("NEAR_LIMIT")
+             # A class the owner set to PASS (e.g. TESTA SMALL) is graded like GOOD; its name is kept for the display.
+             pass_name = decision.passed_class(d.votes, grading.get("good_classes"))
+             good_text = f"{pass_name} (PASS)" if pass_name else "GOOD"
+@@ -1859,6 +1866,13 @@ class ProcessingThread(threading.Thread):
+         speed = track_speed(trk.path, flow)
+         t_cross = crossing_time(trk.path, flow, line)
+         trk.info.update(label=label, relay=relay, result=d.result)
++        if relay is not None and t_cross is not None:      # log only: another ejector's cashew within one pulse on this lane
++            recent = self._recent_fires.setdefault(rid, deque(maxlen=8))
++            near = [f"{other}:A{r:02d}:{(t_cross - t) * belt / px_per_mm:.0f}mm" for other, r, t in recent
++                    if r != relay and abs(t_cross - t) <= self.shared_state.get_timing(r)[1]]
++            if near:
++                shadow.append("NEIGHBOUR " + " ".join(near))
++            recent.append((trk.id, relay, t_cross))
+         why = d.reason.split(":")[0].split(" ")[0]
+         why = "LOST_OVER_LIMIT" if why.startswith("LOST_") else why
+         count_keys = [d.result] + ([f"UNDEFINED: {why}"] if d.result == decision.UNDEFINED else [])
