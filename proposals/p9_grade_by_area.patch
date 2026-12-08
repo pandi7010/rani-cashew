@@ -1,0 +1,117 @@
+diff --git a/cashew_cnn_grader.py b/cashew_cnn_grader.py
+index 983b359..e02ff4b 100644
+--- a/cashew_cnn_grader.py
++++ b/cashew_cnn_grader.py
+@@ -1792,7 +1792,9 @@ class ProcessingThread(threading.Thread):
+             colour_taught = colour is not None
+             if not colour_taught:           # no threshold yet: what the CNN voted, only to show a "would be"
+                 colour = colour_size.SW if sw_votes * 2 > d.good_frames else colour_size.WW
+-            size_grade, why = colour_size.grade_of(colour, mm_length, mm_width, mm_area, size_cfg.get("grades"))
++            size_grade, why, check = colour_size.grade_for(size_cfg, colour, mm_length, mm_width, mm_area)
++            if check:
++                shadow.append(check)
+             trk.info["grade"] = size_grade
+             # A class the owner set to PASS (e.g. TESTA SMALL) is graded like GOOD; its name is kept for the display.
+             pass_name = decision.passed_class(d.votes, grading.get("good_classes"))
+@@ -1953,6 +1955,7 @@ class ProcessingThread(threading.Thread):
+             "relay": relay,
+             "length_mm": mm_length,
+             "width_mm": mm_width,
++            "area_mm2": mm_area,
+             "grade": grade,
+             "colour": colour,
+             "summary": concluding_summary,
+@@ -2208,7 +2211,8 @@ class ProcessingThread(threading.Thread):
+             length = float(np.median([m["length_px"] for m in measured])) / px_per_mm
+             values = colour_size.track_colour(measured)
+             which, value = colour_size.colour_of(values, size_cfg.get("colour"))
+-            size_grade, why = colour_size.grade_of(which or colour_size.WW, length, 0.0, 0.0, size_cfg.get("grades"))
++            width, area = (float(np.median([m[key] for m in measured])) / px_per_mm ** power for key, power in (("width_px", 1), ("area_px", 2)))
++            size_grade, why, _ = colour_size.grade_for(size_cfg, which or colour_size.WW, length, width, area)
+             current_class = str(last.get("cnn") or last.get("yolo") or "").upper()
+             if "GOOD" in current_class or "SW" in current_class:
+                 cv2.putText(frame, f"{length:.1f} mm  b* {values['b']:.1f}  {colour_size.would_be(which, size_grade, why)}",
+diff --git a/cashew_log.py b/cashew_log.py
+index 25c2492..b3bc85c 100644
+--- a/cashew_log.py
++++ b/cashew_log.py
+@@ -16,7 +16,7 @@ from pathlib import Path
+ log = logging.getLogger("cashew_log")
+ 
+ CSV_FIELDS = ["time", "id", "roi", "frames", "frames_used", "result", "reason", "reject", "good_frames", "neck_frames",
+-              "seen", "votes", "views", "cnn_sw_votes", "length_px", "width_px", "area_px", "length_mm", "width_mm",
++              "seen", "votes", "views", "cnn_sw_votes", "length_px", "width_px", "area_px", "length_mm", "width_mm", "area_mm2",
+               "L", "a", "b", "dark_pct_max", "red_pct_max", "spots_max", "speed_px_ms", "t_cross_ms",
+               "grade", "relay", "fire", "late", "shadow"]
+ 
+diff --git a/colour_size.py b/colour_size.py
+index 65e06e6..32ea169 100644
+--- a/colour_size.py
++++ b/colour_size.py
+@@ -139,6 +139,33 @@ def grade_of(colour, length_mm, width_mm, area_mm2, grades):
+     return min(fitting, key=lambda n: _distance(grades[n], length_mm)), ""
+ 
+ 
++def grade_for(size_cfg, colour, length_mm, width_mm, area_mm2):
++    """(grade or None, reason, check note). size_config["mode"]: "length" (default, the table "grades") or "area"."""
++    if str((size_cfg or {}).get("mode", "length")) != "area":
++        grade, why = grade_of(colour, length_mm, width_mm, area_mm2, (size_cfg or {}).get("grades"))
++        return grade, why, ""
++    return grade_by_area(colour, length_mm, width_mm, area_mm2, size_cfg.get("area_grades"))
++
++
++def grade_by_area(colour, length_mm, width_mm, area_mm2, table):
++    """Table "area_grades": {grade: {"a_min", "a_max", and optionally l_min / l_max / w_min / w_max}}.
++    The AREA alone chooses the grade (a_min <= area < a_max). Length and width limits are only a check: outside them
++    the grade stays and the note says SIZE_CHECK_LENGTH / SIZE_CHECK_WIDTH for the log. SW grades use their own rows."""
++    table = table or {}
++    names = [n for n in grades_of(colour) if (table.get(n) or {}).get("a_min") is not None or (table.get(n) or {}).get("a_max") is not None]
++    if not [n for n in names if n not in (BUDDS, SW_BUDDS)]:
++        return None, NOT_TAUGHT, ""
++    inside = lambda row, key, value: ((row.get(f"{key}_min") is None or value >= row[f"{key}_min"]) and
++                                      (row.get(f"{key}_max") is None or value < row[f"{key}_max"]))
++    fitting = [n for n in names if area_mm2 and area_mm2 > 0 and inside(table[n], "a", area_mm2)]
++    if not fitting:
++        return None, OUT_OF_RANGE, ""
++    grade = min(fitting, key=lambda n: _distance({"l_min": table[n].get("a_min"), "l_max": table[n].get("a_max")}, area_mm2))
++    note = " ".join(text for key, value, text in (("l", length_mm, "SIZE_CHECK_LENGTH"), ("w", width_mm, "SIZE_CHECK_WIDTH"))
++                    if not inside(table[grade], key, value))
++    return grade, "", note
++
++
+ def mapping_name(colour, grade):
+     """Name in the ejector mapping (the grade names are the mapping names: W240, SW210, BUDDS, SW_BUDDS)."""
+     return grade
+diff --git a/tests/test_area_grading.py b/tests/test_area_grading.py
+new file mode 100644
+index 0000000..ea3510d
+--- /dev/null
++++ b/tests/test_area_grading.py
+@@ -0,0 +1,27 @@
++import unittest
++
++import colour_size
++
++TABLE = {"W450": {"a_min": 150.0, "a_max": 230.0}, "W320": {"a_min": 230.0, "a_max": 280.0, "l_min": 22.0, "w_min": 12.0}}
++AREA = {"mode": "area", "area_grades": TABLE, "grades": colour_size.default_grades()}
++
++
++class AreaGrading(unittest.TestCase):
++    def test_area_chooses(self):
++        self.assertEqual(colour_size.grade_for(AREA, "WW", 23.0, 14.0, 250.0), ("W320", "", ""))
++        self.assertEqual(colour_size.grade_for(AREA, "WW", 25.0, 14.0, 210.0), ("W450", "", ""))
++
++    def test_length_and_width_only_flag(self):
++        self.assertEqual(colour_size.grade_for(AREA, "WW", 21.0, 11.0, 250.0), ("W320", "", "SIZE_CHECK_LENGTH SIZE_CHECK_WIDTH"))
++
++    def test_outside_and_untaught(self):
++        self.assertEqual(colour_size.grade_for(AREA, "WW", 30.0, 17.0, 300.0)[:2], (None, colour_size.OUT_OF_RANGE))
++        self.assertEqual(colour_size.grade_for(AREA, "SW", 23.0, 14.0, 250.0)[:2], (None, colour_size.NOT_TAUGHT))
++
++    def test_length_mode_is_unchanged(self):
++        old = {"grades": colour_size.default_grades()}
++        self.assertEqual(colour_size.grade_for(old, "WW", 25.0, 14.0, 210.0)[:2], colour_size.grade_of("WW", 25.0, 14.0, 210.0, old["grades"]))
++
++
++if __name__ == "__main__":
++    unittest.main()

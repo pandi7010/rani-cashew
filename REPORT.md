@@ -4,6 +4,42 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (31): Grading by area: measurements, study tool, proposal (NOT applied)
+
+**What is measured** (`view_features.py`, `measure`): length / width = long / short side of the smallest rotated rectangle around the cashew mask (not an ellipse axis;
+the curve of the kernel counts into the width). Area = area inside the mask outline. Per frame, in `frames_*.jsonl`. A cashew's values are the medians over its frames;
+area in mm2 is computed (`cashew_cnn_grader.py:1758`) but not written to the CSV (its `width_px` / `area_px` columns are the MAXIMUM over frames, not the median).
+
+**Today's good cashews, full frames (n = 3,115)**, chart `reports/size_scatter_20261208.png`:
+
+| current grade | n | length p5 / med / p95 | width | area mm2 |
+|---|---|---|---|---|
+| BUDDS | 13 | 13.0 / 16.4 / 17.7 | 8.6 / 12.4 / 13.2 | 103 / 150 / 170 |
+| W450 | 764 | 19.6 / 22.3 / 23.4 | 11.0 / 13.0 / 15.1 | 170 / 211 / 245 |
+| W320 | 1134 | 23.7 / 24.8 / 25.9 | 11.5 / 13.9 / 16.2 | 205 / 251 / 288 |
+| W240 | 776 | 26.1 / 26.8 / 27.8 | 12.0 / 14.7 / 17.5 | 234 / 284 / 329 |
+| W210 | 314 | 28.1 / 28.7 / 29.8 | 12.4 / 15.6 / 18.2 | 262 / 319 / 368 |
+| W180 | 114 | 30.0 / 31.1 / 34.7 | 12.4 / 15.9 / 19.3 | 277 / 356 / 436 |
+
+W450 against W320, best single limit, wrong: length 0 %, width 36 %, area 20 %. **This does not say length is best:** these grades were made from length, so it can
+only be 0. It says how differently width and area would sort. Only weighed samples can say which is right.
+
+Repeatability (same cashew, odd against even frames, p90, as a share of the spread between cashews): length 7 %, area 17 %, width 33 % (0.46 mm, 21 mm2, 1.5 mm).
+Width alone is a poor choice: its noise is close to the 2 mm that should separate W450 and W320. Area is the same in both ROIs (-0.4 %); length differs +1.3 %,
+so that difference is probably not a px/mm error (an error would show in area about twice as strongly).
+
+**Weighed samples:** one grade at a time on both lanes, at least 200 pieces each, belt empty between grades; note start / end time; weigh each sample and count it.
+Run `tools/size_study.py` within 7 days (per-frame logs are deleted after that). It gives p5 / median / p95, expected wrong % per neighbour pair for length, width, area
+and combinations (tested on cashews not used for the limit), limits, and weight = c x area^1.5 with the area limits.
+
+**Proposal `p9_grade_by_area.patch`:** `size_config.mode` "length" (default, nothing changes) or "area" with its own table `area_grades` (a_min / a_max; optional
+length / width limits only write SIZE_CHECK_... in the log). Adds `area_mm2` to the cashew CSV. A weight limit is an area limit, so no separate weight mode.
+Not in the patch: the table columns on the Colour & Size page (after your approval). No limits are filled in.
+
+Tested: syntax only (the grader was RUNNING), applies cleanly. Not tested: unit tests, self-test, machine.
+
+---
+
 ## 2026-12-08 (30): The new Size Sorting table has no effect (read-only analysis)
 
 **Active: the Colour & Size page table** (`size_config.grades`, unchanged): `colour_size.grade_of`, called at `cashew_cnn_grader.py:1795`.
