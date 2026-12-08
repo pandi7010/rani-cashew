@@ -2014,7 +2014,7 @@ class ProcessingThread(threading.Thread):
             "id": trk.id, "roi": rid, "frames": d.frames_total, "frames_used": d.frames_used, "result": d.result, "reason": d.reason,
             "reject": int(d.reject), "good_frames": d.good_frames, "neck_frames": d.neck_frames, "seen": d.seen, "votes": d.votes,
             "views": d.views, "cnn_sw_votes": sw_votes, "length_px": length_px, "width_px": width_px, "area_px": top("area_px"),
-            "length_mm": mm_length or "", "width_mm": mm_width or "",
+            "length_mm": mm_length or "", "width_mm": mm_width or "", "defect_mm": "" if defect_mm is None else defect_mm,
             "L": med("L"), "a": med("a"), "b": med("b"), "dark_pct_max": top("dark_pct"), "red_pct_max": top("red_pct"),
             "spots_max": top("spots"), "speed_px_ms": speed if speed is not None else "", "t_cross_ms": t_cross if t_cross is not None else "",
             "grade": grade, "relay": relay or "", "fire": fire_result, "late": "", "shadow": "; ".join(shadow),

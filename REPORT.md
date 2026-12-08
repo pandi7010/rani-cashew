@@ -4,6 +4,15 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (36): p10 checks finished; `defect_mm` log column fixed
+
+The remaining check showed `defect_mm` empty in the cashew CSV: the value had been added to the on-screen record, not to the log row. Fixed while STOPPED.
+Then: full tests 298 OK; self-test exit 0; the column fills in; SHADOW leaves the decision and notes "WOULD BE GOOD BY ALLOWANCE", ACTIVE changes it to GOOD
+(CNN result faked as TESTA SMALL, allowance forced to 50 mm, temporary settings). Page: carried values, save and the switch checked on screenshots.
+Not tested on the machine. `p9_grade_by_area.patch` has the same fault for `area_mm2`: to be corrected before it is ever applied.
+
+---
+
 ## 2026-12-08 (35): p10 applied (commit 3da85e9)
 
 Applied at 20:04 after the grader had been STOPPED for 3 minutes. Full tests: 298 OK. Self-test: exit 0, no traceback, settings files untouched.
