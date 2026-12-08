@@ -211,5 +211,62 @@ class ManualFire(Base):
         self.assertEqual(self.out.describe(21), "Ejector 21 -> M120 (Modbus address 120)")
 
 
+class FireTimingRows(Base):
+    """The measurement rows (fire_timing_log): they only observe, the fire itself is the same with or without them."""
+
+    def setUp(self):
+        super().setUp()
+        self.rows = []
+        self.out.timing_sink = self.rows.append
+        self.running[0] = True
+
+    def test_a_fired_pulse_gives_one_row_with_the_measurements(self):
+        self.out.fire(3, 100, 50, source="x", timing={"id": "R1-1", "late_ms": 12.0})
+        self.at(0.0)
+        self.assertEqual(self.rows, [])
+        self.at(0.11)                                              # ON written
+        self.at(0.2)                                               # OFF written
+        self.assertEqual(len(self.rows), 1)
+        row = self.rows[0]
+        self.assertEqual((row["id"], row["relay"], row["result"], row["late_ms"]), ("R1-1", 3, ro.SENT, 12.0))
+        for key in ("due_ms", "on_start_ms", "on_write_ms", "off_start_ms", "off_write_ms", "on_actual_ms", "start_error_ms"):
+            self.assertIsNotNone(row[key], key)
+        self.assertEqual((row["pulse_set_ms"], row["delay_used_ms"], row["merged"], row["pending"]), (50, 100.0, 0, 0))
+        self.assertEqual(self.plc.pulses, [3])                     # fired exactly as without a row
+
+    def test_without_timing_nothing_is_reported_and_nothing_changes(self):
+        self.out.fire(3, 0, 50)
+        self.at(0.0)
+        self.at(0.1)
+        self.assertEqual(self.rows, [])
+        self.assertEqual(self.out.sent[3], 1)
+
+    def test_a_stop_reports_the_waiting_pulse_as_cancelled(self):
+        self.out.fire(3, 500, 50, timing={"id": "R1-2"})
+        self.out.cancel_pending()
+        self.assertEqual([(r["id"], r["result"], r["on_start_ms"]) for r in self.rows], [("R1-2", ro.CANCELLED, None)])
+
+    def test_two_pulses_on_one_ejector_are_marked_merged(self):
+        self.out.fire(6, 0, 100, timing={"id": "a"})
+        self.out.fire(6, 60, 100, timing={"id": "b"})
+        for t in (0.0, 0.06, 0.11, 0.2):
+            self.at(t)
+        self.assertEqual(sorted((r["id"], r["merged"]) for r in self.rows), [("a", 0), ("b", 1)])
+
+    def test_a_refused_fire_is_reported_too(self):
+        self.plc.connected_flag = False
+        self.out.fire(3, 0, 50, timing={"id": "R1-3"})
+        self.assertEqual([(r["id"], r["result"]) for r in self.rows], [("R1-3", ro.PLC_OFFLINE)])
+
+    def test_a_failing_sink_never_stops_the_pulse(self):
+        def broken(row):
+            raise RuntimeError("disk")
+        self.out.timing_sink = broken
+        self.out.fire(3, 0, 50, timing={"id": "R1-4"})
+        self.at(0.0)
+        self.at(0.1)
+        self.assertEqual(self.out.sent[3], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

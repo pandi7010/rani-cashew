@@ -62,6 +62,7 @@ class RelayOutput:
         self.events = deque(maxlen=500)     # (time, relay, delay_ms, pulse_ms, result, source), newest first
         self.last_result = {}               # relay -> (time, result, error text)
         self.manual_log_dir = None          # folder for manual_fire_YYYYMMDD.csv (None = no file)
+        self.timing_sink = None             # callable(dict): one measurement row per graded fire (fire_timing_log.py); None = off
         self._stop = threading.Event()
         self._thread = None
         if start_thread:
@@ -158,7 +159,27 @@ class RelayOutput:
         elif result not in (CANCELLED, NOT_RUNNING, NOT_STOPPED):
             log.warning("[FIRE] ejector %s NOT fired: %s %s (%s)", relay, result, error, source)
 
-    def _schedule(self, relay, delay_ms, pulse_ms, source, manual, action, on_done):
+    def _report_timing(self, pulse, result, error=""):
+        """Hand the measurements of a graded pulse to timing_sink (never raises, never changes what is fired)."""
+        sink, meta = self.timing_sink, pulse.get("meta")
+        if sink is None or meta is None:
+            return
+        try:
+            due, on, off = pulse.get("due_mono"), pulse.get("on_start"), pulse.get("off_start")
+            ms = lambda t: None if t is None else t * 1000.0
+            row = dict(meta)
+            row.update({"relay": pulse["relay"], "result": result, "error": error, "pulse_set_ms": pulse["pulse_ms"],
+                        "delay_used_ms": pulse["delay_ms"], "due_ms": ms(due), "on_start_ms": ms(on),
+                        "start_error_ms": None if (due is None or on is None) else (on - due) * 1000.0,
+                        "on_write_ms": pulse.get("on_write_ms"), "off_start_ms": ms(off), "off_write_ms": pulse.get("off_write_ms"),
+                        "on_actual_ms": None if (on is None or off is None) else (off - on) * 1000.0,
+                        "refresh_max_ms": pulse.get("refresh_max_ms"), "merged": 1 if pulse.get("merged") else 0,
+                        "pending": pulse.get("pending")})
+            sink(row)
+        except Exception:
+            log.exception("Fire timing row failed")
+
+    def _schedule(self, relay, delay_ms, pulse_ms, source, manual, action, on_done, meta=None):
         refusal = self._refusal(relay)
         if is_ejector(relay):
             with self._lock:
@@ -169,20 +190,27 @@ class RelayOutput:
                 self.log_manual(action, relay, pulse_ms, refusal[0], refusal[1])
             if on_done:
                 on_done(relay, refusal[0], refusal[1])
+            if meta is not None:
+                self._report_timing({"relay": relay, "pulse_ms": pulse_ms, "delay_ms": max(0.0, float(delay_ms)), "meta": meta},
+                                    refusal[0], refusal[1])
             return refusal[0]
         pulse = {"relay": relay, "delay_ms": max(0.0, float(delay_ms)), "pulse_s": max(0.005, float(pulse_ms) / 1000.0), "pulse_ms": pulse_ms,
                  "source": source, "manual": manual, "action": action, "on_done": on_done, "ok": True, "error": ""}
+        if meta is not None:                # measurement only (monotonic clock): when it is due and how many are waiting
+            pulse["meta"], pulse["due_mono"] = meta, time.monotonic() + pulse["delay_ms"] / 1000.0
         with self._lock:
+            pulse["pending"] = len(self._queue)
             heapq.heappush(self._queue, (self._clock() + pulse["delay_ms"] / 1000.0, next(self._count), pulse))
         return SCHEDULED
 
-    def fire(self, relay, delay_ms, pulse_ms, source="grading"):
-        """Grading: fire one ejector `delay_ms` from now. Only while RUNNING; a STOP cancels what is still waiting."""
+    def fire(self, relay, delay_ms, pulse_ms, source="grading", timing=None):
+        """Grading: fire one ejector `delay_ms` from now. Only while RUNNING; a STOP cancels what is still waiting.
+        timing: optional dict of decision-side measurements; it only goes into the fire timing log."""
         if not self.is_running():
             with self._lock:
                 self.not_sent[NOT_RUNNING] += 1
             return NOT_RUNNING
-        return self._schedule(relay, delay_ms, pulse_ms, source, manual=False, action="", on_done=None)
+        return self._schedule(relay, delay_ms, pulse_ms, source, manual=False, action="", on_done=None, meta=timing)
 
     def manual_pulse(self, relay, pulse_ms, action="PULSE", on_done=None):
         """Manual buttons: fire one ejector now. Only while STOPPED. Returns SCHEDULED (the final result goes to
@@ -205,10 +233,12 @@ class RelayOutput:
             active, self._active = list(self._active.values()), {}
         for pulse in waiting:
             self._record(pulse["relay"], pulse["delay_ms"], pulse["pulse_ms"], CANCELLED, pulse["source"])
+            self._report_timing(pulse, CANCELLED)
         if switch_off:
             for pulse in active:
                 self._write(pulse["relay"], False)
                 self._record(pulse["relay"], pulse["delay_ms"], pulse["pulse_ms"], CANCELLED, pulse["source"])
+                self._report_timing(pulse, CANCELLED)
         return len(waiting) + len(active)
 
     def all_ejectors_off(self):
@@ -243,14 +273,18 @@ class RelayOutput:
         for pulse in due:
             if not pulse["manual"] and not self.is_running():      # STOP came while it was waiting
                 self._record(pulse["relay"], pulse["delay_ms"], pulse["pulse_ms"], CANCELLED, pulse["source"])
+                self._report_timing(pulse, CANCELLED)
                 continue
             relay = pulse["relay"]
+            m0 = time.monotonic()
             pulse["ok"] = self._write(relay, True)
+            pulse["on_start"], pulse["on_write_ms"] = m0, (time.monotonic() - m0) * 1000.0     # measurement only
             pulse["error"] = "" if pulse["ok"] else "write ON failed"
             pulse["t_off"], pulse["written"] = now + pulse["pulse_s"], now
             with self._lock:
                 running = self._active.get(relay)
                 if running is not None:                 # two pulses on one ejector: one longer pulse, both reported
+                    pulse["merged"] = True
                     pulse["t_off"] = max(pulse["t_off"], running["t_off"])
                     pulse.setdefault("also", []).append(running)
                 self._active[relay] = pulse
@@ -258,21 +292,30 @@ class RelayOutput:
             active = list(self._active.items())
         for relay, pulse in active:
             if now >= pulse["t_off"]:
-                if not self._write(relay, False):
+                m0 = time.monotonic()
+                switched_off = self._write(relay, False)
+                pulse["off_start"], pulse["off_write_ms"] = m0, (time.monotonic() - m0) * 1000.0     # measurement only
+                if not switched_off:
                     pulse["ok"], pulse["error"] = False, (pulse["error"] + "; " if pulse["error"] else "") + "write OFF failed"
                 with self._lock:
                     if self._active.get(relay) is pulse:
                         del self._active[relay]
                 for p in [pulse] + pulse.get("also", []):
+                    if p is not pulse:              # a merged pulse ends with the longer one
+                        p["off_start"], p["off_write_ms"] = pulse.get("off_start"), pulse.get("off_write_ms")
                     self._finish(p, pulse["ok"], pulse["error"])
             elif now - pulse["written"] >= REFRESH_S:   # hold it ON, as the old diagnostics tool does
                 pulse["written"] = now
-                if not self._write(relay, True):
+                m0 = time.monotonic()
+                refreshed = self._write(relay, True)
+                pulse["refresh_max_ms"] = max(pulse.get("refresh_max_ms") or 0.0, (time.monotonic() - m0) * 1000.0)
+                if not refreshed:
                     pulse["ok"], pulse["error"] = False, "write ON failed"
 
     def _finish(self, pulse, ok, error):
         result = SENT if ok else (PLC_OFFLINE if not self.is_connected() else WRITE_FAIL)
         self._record(pulse["relay"], pulse["delay_ms"], pulse["pulse_ms"], result, pulse["source"], error)
+        self._report_timing(pulse, result, error)
         if pulse["manual"]:
             self.log_manual(pulse["action"], pulse["relay"], pulse["pulse_ms"], result, error)
         if pulse["on_done"]:

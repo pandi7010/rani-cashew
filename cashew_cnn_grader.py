@@ -60,6 +60,7 @@ import grading_config
 import lane_tracker
 from lane_tracker import LaneTracker, Detection, crossing_time, track_speed
 from cashew_log import CashewLog
+from fire_timing_log import FireTimingLog, decision_times
 
 log = app_paths.setup_logging("grader")
 
@@ -977,6 +978,7 @@ class ProcessingThread(threading.Thread):
         frame_log = shared_state.grading.get("frame_log", {})
         self.cashew_log = CashewLog(app_paths.LOGS_DIR, keep_days=int(frame_log.get("keep_days", 7)),
                                     frames_enabled=bool(frame_log.get("enabled", True))).start()
+        self.fire_timing_log = FireTimingLog(app_paths.LOGS_DIR).start()     # measurement only: logs/fire_timing_*.csv
         self._tracking_reset = threading.Event()
         
         self.device = 0 if (_CNN_AVAILABLE and _torch.cuda.is_available()) else 'cpu'
@@ -1725,7 +1727,16 @@ class ProcessingThread(threading.Thread):
         fire_result = ""
         if relay is not None and 1 <= relay <= NUM_ACTUATORS:
             d_ms, p_ms = self.shared_state.get_timing(relay)
-            fire_result = self.controller.fire(relay, max(0.0, d_ms - late_ms), p_ms, source=f"{trk.id} {label}")
+            timing = None
+            if getattr(self.controller, "timing_sink", None) is not None:       # measurement only, never changes the fire
+                try:
+                    timing = {"id": trk.id, "roi": rid, "label": label, "comp_ms": late_ms, "delay_set_ms": d_ms,
+                              "progress_px": fg.progress(flow, line, trk.cx, trk.cy), "belt_px_ms": belt,
+                              **decision_times(t_ms, crossing_time(trk.path, flow, line))}
+                except Exception:
+                    _throttle.exception("fire_timing", "Fire timing measurement failed (the fire itself is not affected)")
+            fire_result = self.controller.fire(relay, max(0.0, d_ms - late_ms), p_ms, source=f"{trk.id} {label}",
+                                               **({"timing": timing} if timing is not None else {}))
             cid = self.registry.id_for(d.result)
             if cid is not None:
                 with self.fire_lock:
@@ -2268,6 +2279,7 @@ class App(tk.Tk):
             self.stop_event, self.shared_state, self.relay_output, self.fire_counts, self.fire_lock,
             model=yolo_model
         )
+        self.relay_output.timing_sink = self.processing_thread.fire_timing_log.write     # one measurement row per graded fire
         
         self.current_video_geometry = {}
         
@@ -7390,6 +7402,7 @@ except Exception as e:
             self.processing_thread.join(timeout=1.0)
         if hasattr(self, 'processing_thread'):
             self.processing_thread.cashew_log.stop()
+            self.processing_thread.fire_timing_log.stop()
         if hasattr(self, 'ejector_check') and self.ejector_check.busy():
             self.ejector_check.stop()
         if hasattr(self, 'processing_thread'):

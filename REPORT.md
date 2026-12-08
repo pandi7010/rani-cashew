@@ -4,6 +4,23 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (20): Fire timing log (measurement only)
+
+Owner: "many cashews are missed by the air ejector". Investigation (read-only) found that the delay starts when the fire
+is asked for, not at the line crossing, and that nothing records how late that is. This step only MEASURES; no timing changed.
+
+- New `fire_timing_log.py` -> `logs/fire_timing_YYYYMMDD.csv`, one row per graded fire (column list in the file's docstring).
+  All times are `time.monotonic()` ms; the camera frame time (time.time clock) is converted once at the decision.
+- `relay_output.py`: `fire(..., timing=dict)` and `timing_sink`; the pulse engine measures the ON write, the refresh writes and
+  the OFF write. Fire, pulse and cancel behaviour are unchanged (tests prove it); a failing sink cannot stop a pulse.
+- `cashew_cnn_grader.py`: builds the decision-side numbers just before `fire` (only when a sink is set).
+- Not changed on purpose: fix A (compensate lateness), the 100 ms pulse, belt-speed scaling, the old `late` column of cashews_*.csv.
+
+Tested: ast, 236 unit tests (new: `FireTimingRows`, `test_fire_timing_log.py`), fake-PLC self-test. Not tested: a real run.
+Restart the program.
+
+---
+
 ## 2026-11-17 (19): No alarm for low AI fps
 
 Owner: "then dont show alarm on fps". `alarms.collect` no longer adds "AI FPS ... TOO LOW". The fps is still shown under the
