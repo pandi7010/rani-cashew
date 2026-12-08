@@ -4,6 +4,22 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (27): Cashews slightly over a lane side are decided (fix 2, approved)
+
+- A box over a lane SIDE of its ROI (not entry / exit) votes and is measured when the cut is at most `edge_max_contact` = 0.78 of its length (synthetic shapes:
+  about 91 % visible at the picture border, 87 % at an ROI edge inside the picture). It is not in your config; default in `segmentation.py`, 0 switches it off.
+- Size (length, width, area) only from frames with the whole cashew inside. None: from the partial frames, and `cashews_*.csv` has `SIZE_FROM_PARTIAL` in the
+  `shadow` column. `frames_*.jsonl` / the frame view mark each such frame `partial`. Partial views are not saved for training.
+- A frame where the cashew mask reaches a lane side but YOLO's box stops short also counts as partial (votes, no size). Found by hanging sample cashews
+  over ROI2's bottom: they measured about 15 mm instead of 22 mm and were not flagged.
+- **A SIZE_FROM_PARTIAL length can be well short** when the cashew lies across the belt: sample cashews 2 - 4 % hidden measured 3 - 6 % short, 12 - 17 % hidden
+  11 - 22 % short. Such a cashew can go to a smaller grade.
+- A cashew cut more than that is handled as before. ROI2's bottom is still the edge of the camera picture.
+
+Check on the machine: UNDEF too_few_frames and the edge misses should drop; see which sizes the SIZE_FROM_PARTIAL cashews got. Restart the program first.
+
+---
+
 ## 2026-12-08 (26): START / STOP logging, hold 1 s to stop (fix 1, approved)
 
 - `grader.log`: every START / STOP as `STATE: ... START/STOP from mouse click / mouse held 1 s at (x, y)` or `from code`. There is no keyboard key for it

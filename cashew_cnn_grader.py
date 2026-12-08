@@ -1563,6 +1563,16 @@ class ProcessingThread(threading.Thread):
             cx, cy = sx1 + seg.cx, sy1 + seg.cy     # the mask centroid does not jump when the cashew rolls
         data["_seg"] = (seg, seg_crop)              # for step 2; taken out again before the data is stored
 
+        # A lane side reached by the box or by the cashew mask (YOLO's box can stop short of a cashew that runs off the
+        # edge): the frame is "partial", its length is not trusted. A box cut by the side still votes when the cut is small.
+        max_contact = float(seg_params.get("edge_max_contact", segmentation.DEFAULTS["edge_max_contact"]))
+        if seg is not None and max_contact > 0:
+            mx, my, mw, mh = seg.rect
+            reach = (min(box[0], sx1 + mx), min(box[1], sy1 + my), max(box[2], sx1 + mx + mw), max(box[3], sy1 + my + mh))
+            contact = segmentation.side_edge_contact(seg, (sx1, sy1), reach, roi, float(seg_params.get("edge_margin_px", 2)), state["flow"])
+            if contact is not None and (not edge_cut or contact <= max_contact):
+                data["edge_cut"], data["partial"] = False, True
+
         # CNN crop: made exactly as before (preprocess.py), so the model sees what it was trained on.
         is_bg = False
         if self.cnn_model is not None:
@@ -1658,7 +1668,7 @@ class ProcessingThread(threading.Thread):
             data["below_class_conf"] = (cnn_conf * 100) < req_conf
             self.registry.id_for(cnn_name, register=True)
             data["cnn"], data["cnn_conf"] = cnn_name, float(cnn_conf)
-            if not data["edge_cut"] and wanted:
+            if not data["edge_cut"] and not data.get("partial") and wanted:     # no partial views for training
                 data["crop"] = crop.copy()          # only while production capture is on; handed over right after tracking
 
     def _golden_capture(self, clean_frame, trk, state):
@@ -1734,8 +1744,11 @@ class ProcessingThread(threading.Thread):
             self.shared_state.count_engine("view" if note == decision.VIEW_NOT_ROLLED else "shape")
         if d.reason == decision.NOT_ROLLED:
             self.shared_state.count_engine("view")
-        med = lambda key: float(np.median([x[key] for x in feats])) if feats else None
-        top = lambda key: float(max(x[key] for x in feats)) if feats else None
+        # Size only from frames with the whole cashew inside; none: the partial ones, and the log says so.
+        full = [f["feat"] for f in trk.frames if f["feat"] and not f.get("partial")]
+        size_feats = full or feats
+        med = lambda key: float(np.median([x[key] for x in size_feats])) if size_feats else None
+        top = lambda key: float(max(x[key] for x in size_feats)) if size_feats else None
         length_px, width_px = med("length_px"), top("width_px")
         sw_votes = sum(n for name, n in d.votes.items() if normalize_name(name) == "sw")
 
@@ -1765,6 +1778,8 @@ class ProcessingThread(threading.Thread):
         except Exception:
             _throttle.exception("belt_sample", "Belt speed sample failed (nothing else is affected)")
 
+        if not full:
+            shadow.append("SIZE_FROM_PARTIAL")
         colour_values = colour_size.track_colour(feats)
         colour, colour_value = colour_size.colour_of(colour_values, size_cfg.get("colour"))
         relay, grade = None, ""
@@ -1848,7 +1863,7 @@ class ProcessingThread(threading.Thread):
         why = "LOST_OVER_LIMIT" if why.startswith("LOST_") else why
         count_keys = [d.result] + ([f"UNDEFINED: {why}"] if d.result == decision.UNDEFINED else [])
         frame_rows = [{"t": round(f["t"] - trk.born_ms, 1), "cnn": f["cnn"], "cnn_conf": round(f["cnn_conf"], 3),
-                       "yolo": f["yolo"], "yolo_conf": round(f["yolo_conf"], 3), "view": f["view"], "edge_cut": f["edge_cut"],
+                       "yolo": f["yolo"], "yolo_conf": round(f["yolo_conf"], 3), "view": f["view"], "edge_cut": f["edge_cut"], "partial": f.get("partial", False),
                        "no_vote": bool(f.get("below_class_conf")), "at": round(f["t"], 1), "box": f["box"],
                        "feat": {k: round(v, 3) for k, v in f["feat"].items()} if f["feat"] else None} for f in trk.frames]
         detail = [f"{trk.id}   {label}   relay {relay if relay else '-'}   {fire_result}",
