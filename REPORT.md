@@ -4,6 +4,53 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-08 (30): The new Size Sorting table has no effect (read-only analysis)
+
+**Active: the Colour & Size page table** (`size_config.grades`, unchanged): `colour_size.grade_of`, called at `cashew_cnn_grader.py:1795`.
+**Not active: Sorting Logic "SIZE SORTING (MM)"** (Len < / Wid < / T1 / T2, `:3991-4025`). SAVE SORTING CONFIG (`:6033`) stored your numbers (config written 18:27:15), but
+their only reader, `_get_size_data` (`:2220-2227`), is never called. `px/mm` on that card IS used. File values differ from your message: W240 26.6 (you: 26), BUDDS 19.1 (19).
+
+Active rule: min <= length < max, no width limit; several fit -> closest to the middle (`colour_size.py`, `_fits`, `grade_of`). No grade -> UNDEF SIZE_OUT_OF_RANGE ->
+reject A01 / A21 (`cashew_cnn_grader.py:1809`). Ejectors come from the Pneumatic mapping: W180 / W210 A10 / A30, W240 A11 / A31, W320 A12 / A32, W450 A13 / A33, BUDDS A16 / A36.
+
+The unused rule: Len and Wid are UPPER limits, both must hold (AND), checked BUDDS, W450, W320, W240, W210, first match; everything else is W180 (its own 30 / 19.5 are
+never read). T1 / T2 = ejector for ROI1 / ROI2. T1 = 1 / T2 = 21 are the reject ejectors and 23 is UPW's: connected as typed, good cashews would be rejected.
+
+| Grade | Active now (mm) | New, as "Len <" and "Wid <" (file values) | New, as minimum length (file values) |
+|---|---|---|---|
+| W180 | >= 30 | everything else (L >= 27.5 or W >= 19.5) | >= 30 |
+| W210 | 28 - 30 | L < 27.5, W < 19.5 | 27.5 - 30 |
+| W240 | 26 - 28 | L < 26.6, W < 17.5 | 26.6 - 27.5 (0.9 mm) |
+| W320 | 23.5 - 26 | L < 23, W < 14 | 23 - 26.6 |
+| W450 | 18 - 23.5 | L < 22, W < 12.5 | 22 - 23 (1 mm) |
+| BUDDS | < 18 | L < 19.1, W < 12 | 19.1 - 22 |
+| no grade | none | none | < 19.1 -> reject |
+
+No overlaps in any of the three. In the "Len <" reading a wide short cashew moves up a grade.
+
+Replay: 3,115 good cashews of today, size from frames clear of the lane sides (19 had none, left out).
+
+| % | BUDDS | W450 | W320 | W240 | W210 | W180 | none | change grade |
+|---|---|---|---|---|---|---|---|---|
+| Active, ROI1 | 0.7 | 26.7 | 36.4 | 23.2 | 9.2 | 3.8 | 0 | - |
+| Active, ROI2 | 0.1 | 22.4 | 36.4 | 26.6 | 11.0 | 3.5 | 0 | - |
+| Active, both | 0.4 | 24.5 | 36.4 | 24.9 | 10.1 | 3.7 | 0 | - |
+| "Len <"+"Wid <", ROI1 | 0.4 | 4.7 | 11.6 | 54.1 | 12.0 | 17.1 | 0 | 83.8 |
+| "Len <"+"Wid <", ROI2 | 0.3 | 4.0 | 9.6 | 54.2 | 13.4 | 18.6 | 0 | 83.1 |
+| "Len <"+"Wid <", both | 0.3 | 4.4 | 10.6 | 54.2 | 12.7 | 17.9 | 0 | 83.5 |
+| Minimum, ROI1 | 11.2 | 8.5 | 50.7 | 11.4 | 13.3 | 3.8 | 1.2 | 30.8 |
+| Minimum, ROI2 | 7.8 | 7.8 | 52.4 | 12.6 | 15.1 | 3.5 | 0.8 | 28.7 |
+| Minimum, both | 9.5 | 8.2 | 51.5 | 12.0 | 14.2 | 3.7 | 1.0 | 29.7 |
+| Minimum with 26 / 19 | 9.7 | 8.2 | 42.7 | 20.8 | 14.2 | 3.7 | 0.8 | 20.9 |
+
+Within 0.5 mm of a new value: 19.1: 35 (1.1 %), 22: 200 (6.4 %), 23: 344 (11.0 %), 26.6: 459 (14.7 %), 27.5: 315 (10.1 %), 30: 85 (2.7 %); 26: 454 (14.6 %), 19: 30 (1.0 %).
+Active limits: 18: 8, 23.5: 394, 26: 454, 28: 235, 30: 85.
+
+Flags: lengths p1 / median / p99 about 19 / 25.2 / 31.7 mm; below 18: 13, above 30: 114 (3.7 %). Widths median 14 mm, only 11 reach 19.5, so width limits of 19.5 do nothing
+as an upper limit and would empty W180 / W210 as a minimum. ROI2 still reads about 0.3 mm longer than ROI1.
+
+---
+
 ## 2026-12-08 (29): Ejectors fired on a stopped belt (analysis + proposals, NOT applied)
 
 The program was still the one started at 17:39 (no fix 1 / fix 2; p3 is not applied and played no part).
