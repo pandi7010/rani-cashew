@@ -26,6 +26,9 @@ def defaults() -> dict:
         "segmentation": dict(segmentation.DEFAULTS),
         "tracker": dict(lane_tracker.DEFAULTS),
         "frame_log": {"enabled": True, "keep_days": 7},
+        # {class: {"conf": 0-1, "min_frames": n, "allow_mm": mm}}, each optional. Empty = global values, no allowance.
+        "per_class": {},
+        "allowance_mode": "SHADOW",     # SHADOW: defect size measured and logged only. ACTIVE: it changes decisions.
         # Inspection engines (OFF / SHADOW / ACTIVE) and the fixed rules of the 5-track machine.
         "engines": dict(engines.ENGINE_DEFAULTS),
         "shape": dict(engines.SHAPE_DEFAULTS),
@@ -34,6 +37,25 @@ def defaults() -> dict:
         "avg_cashew_weight_g": 1.8,         # for kg/hr only (5-track default); sorting is not affected
         "defaults_version": DEFAULTS_VERSION,
     }
+
+
+# Owner, 2026-12-08: the start value of the size allowance. Every other class: off.
+ALLOWANCE_START_MM = {"TESTA SMALL": 2.0}
+
+
+def carried_per_class(priority, class_confs) -> dict:
+    """The per-class table for a settings file written before it existed: the old per-class confidences (percent),
+    so nothing changes on the upgrade. Critical classes and GOOD have no row."""
+    skip = {decision.normalize_name(c) for c in decision.CRITICAL_CLASSES + ["GOOD", "GOOD_CASHEW"]}
+    old = {decision.normalize_name(k): v for k, v in (class_confs or {}).items()}
+    out = {}
+    for name in priority:
+        key = decision.normalize_name(name)
+        if key not in skip:
+            out[name] = {"conf": float(old.get(key, 50)) / 100.0}
+            if name in ALLOWANCE_START_MM:
+                out[name]["allow_mm"] = ALLOWANCE_START_MM[name]
+    return out
 
 
 def merged(stored) -> dict:

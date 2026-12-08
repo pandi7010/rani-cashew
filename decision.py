@@ -51,6 +51,8 @@ PIECE_CLASSES_DEFAULT = ["PKW2", "PKW1"]
 # it is not in the priority list, so it goes to the reject relay until a relay is given for it.
 CLASS_ALIASES = {"back cut oil": "OIL", "oil backcut": "OIL", "backcut oil": "OIL", "oil back cut": "OIL",
                  "double kernels": "DOUBLE", "double kernel": "DOUBLE", "double cashews": "DOUBLE"}
+# Owner, 2026-12-08: these always use the global confidence / frames and never get a size allowance.
+CRITICAL_CLASSES = ["UPW", "OIL", "PKW1", "PKW2", "TESTA"]
 DOUBLE_CLASS = "DOUBLE"         # CNN class "two cashews stuck together": always the reject ejector (besides the size rule)
 REJECT_CLASSES_DEFAULT = ["EDGECUT"]    # classes that always go to the reject ejector under their own name (owner, 2026-10-09)
 NOISE = "NOISE"                 # a tiny short-lived detection that was not a cashew: logged, never counted or fired
@@ -127,10 +129,32 @@ def _blank(name) -> bool:
     return normalize_name(name) in ("", "none", "-", "any")
 
 
+def class_rule(per_class, name) -> dict:
+    """The owner's own values for one class: {"conf", "min_frames", "allow_mm"}; empty for critical classes."""
+    key = normalize_name(canonical(name)) if name else ""
+    if key in {normalize_name(c) for c in CRITICAL_CLASSES}:
+        return {}
+    return next((rule for c, rule in (per_class or {}).items() if normalize_name(c) == key), {})
+
+
+def frame_floor(name, voting=None, per_class=None, good_classes=None) -> float:
+    """A frame below this confidence gives NO vote at all, neither for its class nor for GOOD (owner, 2026-10-14).
+    The class's own value, otherwise the global one that belongs to it."""
+    v = {**VOTING_DEFAULTS, **(voting or {})}
+    own = class_rule(per_class, name).get("conf")
+    if own is not None:
+        return own
+    key = normalize_name(canonical(name)) if name else ""
+    if key == normalize_name(REJECTION):
+        return v["rejection_conf"]
+    good = good_classes if good_classes is not None else GOOD_CLASSES_DEFAULT
+    return v["good_conf"] if key in {normalize_name(c) for c in list(good) + ["GOOD", "GOOD_CASHEW"]} else v["defect_conf"]
+
+
 def decide(votes: List[FrameVote], voting: Optional[dict] = None, priority: Optional[List[str]] = None,
            good_classes=None, skin_classes=None, combination_rules=None, double: bool = False,
            appeared_after_line: bool = False, stuck: bool = False, lost_ms: float = 0.0, max_lost_ms: float = 300.0,
-           view_engine: str = ACTIVE, reject_classes=None) -> Decision:
+           view_engine: str = ACTIVE, reject_classes=None, per_class=None) -> Decision:
     """view_engine: ACTIVE = GOOD needs the NECK view; SHADOW = it is only noted in `shadow`; OFF = not checked."""
     v = {**VOTING_DEFAULTS, **(voting or {})}
     priority = [normalize_name(c) for c in (priority if priority is not None else PRIORITY_DEFAULT)]
@@ -162,7 +186,7 @@ def decide(votes: List[FrameVote], voting: Optional[dict] = None, priority: Opti
         if key in good_set:
             if conf >= v["good_conf"]:
                 d.good_frames += 1
-        elif conf >= v["defect_conf"]:
+        elif conf >= class_rule(per_class, name).get("conf", v["defect_conf"]):
             weight = v["neck_weight"] if (f.view == NECK and key in skin_set) else 1
             weighted[key] = weighted.get(key, 0) + weight
     d.seen = {display[k]: n for k, n in weighted.items()}
@@ -184,7 +208,7 @@ def decide(votes: List[FrameVote], voting: Optional[dict] = None, priority: Opti
     if rejection_frames >= v["rejection_min_frames"]:
         return done(REJECTION, "rejection_seen", True)
 
-    seen = {k for k, n in weighted.items() if n >= v["defect_min_frames"]}
+    seen = {k for k, n in weighted.items() if n >= class_rule(per_class, k).get("min_frames", v["defect_min_frames"])}
     if normalize_name(DOUBLE_CLASS) in seen:
         return done(DOUBLE, "double_class_seen", True)
     for name in (reject_classes if reject_classes is not None else REJECT_CLASSES_DEFAULT):

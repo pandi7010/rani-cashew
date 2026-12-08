@@ -57,6 +57,7 @@ from concurrent.futures import ThreadPoolExecutor
 import dataset_ops
 import relay_mapping
 import decision
+import defect_size
 import grading_config
 import lane_tracker
 from lane_tracker import LaneTracker, Detection, crossing_time, track_speed
@@ -852,6 +853,8 @@ class SharedState:
                 self.link_lines = bool(cfg.get("link_lines", True))
                 self.line2_x_full, self.line2_y_full = cfg.get("line2_x_full"), cfg.get("line2_y_full")
                 self.grading = grading_config.merged(cfg.get("grading"))
+                if "per_class" not in (cfg.get("grading") or {}):      # first start after the upgrade
+                    self.grading["per_class"] = grading_config.carried_per_class(self.grading["priority"], self.class_confs)
                 self.capture_cfg = production_capture.merged_config(cfg.get("production_capture"))
                 self.no_fire = [str(n) for n in cfg.get("no_fire", relay_mapping.NO_FIRE_DEFAULT)]
                 self.flow_direction = fg.valid_flow(cfg.get("flow_direction", fg.RIGHT_TO_LEFT))
@@ -1661,11 +1664,13 @@ class ProcessingThread(threading.Thread):
                     def_px, max_px = self._calculate_defect_area(crop, color_thresh=cv_cfg.get("ww_color_thresh", 85)), cv_cfg.get("ww_defect_size_px", 16)
                 if def_px < max_px:
                     cnn_name = "GOOD_CASHEW"
-            # Per-class confidence (Sorting Logic): a result below the confidence set for its class gives NO vote,
-            # neither for that class nor for GOOD (owner, 2026-10-14: UPW below its limit was counted as GOOD_CASHEW).
-            # The name and confidence stay in the data, for the screen and the log.
-            req_conf = state.get("class_confs", {}).get(cnn_name.lower(), 50)
-            data["below_class_conf"] = (cnn_conf * 100) < req_conf
+            # Skin patch size, only for skin classes and classes with an allowance (costs a few ms per frame).
+            skin = {normalize_name(c) for c in grading.get("skin_classes") or []}
+            if normalize_name(cnn_name) in skin or decision.class_rule(grading.get("per_class"), cnn_name).get("allow_mm"):
+                x1, y1, x2, y2 = data["box"]
+                data["defect_px"] = defect_size.measure_px(clean_frame[y1:y2, x1:x2], grading.get("segmentation"))
+            data["below_class_conf"] = cnn_conf < decision.frame_floor(
+                cnn_name, grading.get("voting"), grading.get("per_class"), grading.get("good_classes"))
             self.registry.id_for(cnn_name, register=True)
             data["cnn"], data["cnn_conf"] = cnn_name, float(cnn_conf)
             if not data["edge_cut"] and not data.get("partial") and wanted:     # no partial views for training
@@ -1717,14 +1722,37 @@ class ProcessingThread(threading.Thread):
                                     not f["edge_cut"] and not f.get("below_class_conf"))
                  for f in trk.frames]
         v_dict = dict(grading.get("voting", {}))
-        if "good_cashew" in state.get("class_confs", {}):
-            v_dict["good_conf"] = float(state["class_confs"]["good_cashew"]) / 100.0
-        d = decision.decide(votes, v_dict, grading.get("priority"), grading.get("good_classes"),
-                            grading.get("skin_classes"), state.get("priority_rules"),
+        per_class = grading.get("per_class") or {}
+        judge = lambda rules, passed=(): decision.decide(
+                            votes, v_dict, grading.get("priority"), list(grading.get("good_classes") or []) + list(passed),
+                            grading.get("skin_classes"), state.get("priority_rules"), per_class=rules,
                             double=engines.is_double([x["length_px"] for x in feats], px_per_mm, grading.get("double")),
                             appeared_after_line=past_at_first >= 0, stuck=trk.stuck, lost_ms=trk.max_gap_ms,
                             max_lost_ms=float(grading.get("rules", {}).get("max_lost_ms", 300.0)),
                             view_engine=engine_mode["view"], reject_classes=grading.get("reject_classes"))
+        d = judge(per_class)
+        allowed = []
+        changed_by = []                     # every decision changed by the owner's per-class values, for the log
+        if per_class:
+            plain = judge({})
+            if plain.result != d.result:
+                changed_by.append(f"CLASS_RULE {plain.result}->{d.result}")
+        sizes = [f["defect_px"] for f in trk.frames if f.get("defect_px") and not f["edge_cut"]
+                 and decision.canonical(f.get("cnn")) == d.result]
+        defect_mm = max(sizes) / px_per_mm if sizes else None
+        allow = decision.class_rule(per_class, d.result).get("allow_mm")
+        # Only a plain "this defect was seen": a piece next to skin, a combination rule etc. are not allowed through.
+        if allow and defect_mm is not None and d.reason == "defect_seen" and defect_mm <= allow:
+            passed = judge(per_class, [d.result])
+            what = f"{d.result} {defect_mm:.1f}<={allow:g}mm"
+            if grading.get("allowance_mode") == "ACTIVE":
+                allowed = [d.result]
+                d = passed
+                changed_by.append(f"ALLOWANCE {what} ->{passed.result}")
+            else:                   # SHADOW: noted only, the decision stays
+                changed_by.append(f"WOULD BE {passed.result} BY ALLOWANCE ({what})")
+        for note in changed_by:
+            log.info("%s %s", trk.id, note)
         # Time already gone since the line (a cashew first seen after it, or one that had to show first that it moves
         # with the belt): taken off the delay. Measured from where the cashew is NOW.
         belt = self._belt_px_ms(rid)
@@ -1744,6 +1772,7 @@ class ProcessingThread(threading.Thread):
             self.shared_state.count_engine("view" if note == decision.VIEW_NOT_ROLLED else "shape")
         if d.reason == decision.NOT_ROLLED:
             self.shared_state.count_engine("view")
+        shadow += changed_by
         # Size only from frames with the whole cashew inside; none: the partial ones, and the log says so.
         full = [f["feat"] for f in trk.frames if f["feat"] and not f.get("partial")]
         size_feats = full or feats
@@ -1849,16 +1878,16 @@ class ProcessingThread(threading.Thread):
 
         if fire_result == "SCHEDULED":      # one picture of every fired cashew, in detects/<class or grade>/<date>/
             good = d.result == decision.GOOD
-            wanted = ["GOOD_CASHEW", "GOOD", "SW", *(grading.get("good_classes") or [])] if good else [d.result]
+            wanted = ["GOOD_CASHEW", "GOOD", "SW", *(grading.get("good_classes") or []), *allowed] if good else [d.result]
             best = detect_capture.best_frame(trk.frames, wanted, decision.canonical)
             self.detect_capture.on_fired(trk.id, grade if good else d.result, relay, best.get("crop_img") if best else None)
 
         # Production capture: uncertain cashews, rejects and a few good ones go to the inbox (never waits).
         self.capture.on_decision(trk.id, rid, "ACCEPT" if d.result == decision.GOOD else "REJECT", d.reason,
-                                 {"would": "; ".join(shadow), "result": d.result, "relay": relay})
+                                 {"would": "; ".join(x for x in shadow if x not in changed_by), "result": d.result, "relay": relay})
         speed = track_speed(trk.path, flow)
         t_cross = crossing_time(trk.path, flow, line)
-        trk.info.update(label=label, relay=relay, result=d.result)
+        trk.info.update(label=label if defect_mm is None else f"{label} ({defect_mm:.1f}mm)", relay=relay, result=d.result)
         why = d.reason.split(":")[0].split(" ")[0]
         why = "LOST_OVER_LIMIT" if why.startswith("LOST_") else why
         count_keys = [d.result] + ([f"UNDEFINED: {why}"] if d.result == decision.UNDEFINED else [])
@@ -1953,6 +1982,7 @@ class ProcessingThread(threading.Thread):
             "relay": relay,
             "length_mm": mm_length,
             "width_mm": mm_width,
+            "defect_mm": "" if defect_mm is None else defect_mm,
             "grade": grade,
             "colour": colour,
             "summary": concluding_summary,
@@ -4024,43 +4054,8 @@ class App(tk.Tk):
             ttk.Combobox(sz_grid, textvariable=t2_var, values=[0] + list(range(21,41)), width=3).grid(row=i+1, column=4, padx=5, pady=2)
             self.sz_vars[f"T2_Act_{sz}"] = t2_var
 
-        # ── Right Column: CONFIDENCE THRESHOLDS (in 2-column grid) ──
-        body_conf = sort_card(col_right, "CONFIDENCE THRESHOLDS (old logic: not used by the grading rules above)")
-        conf_grid = tk.Frame(body_conf, bg=ui.PANEL)
-        conf_grid.pack(fill=tk.X)
-        conf_grid.columnconfigure(0, weight=1)
-        conf_grid.columnconfigure(1, weight=1)
-        self.conf_vars = {}
-        for idx, cname in enumerate(sorted(self.all_class_names)):
-            cname_low = cname.lower()
-            val = self.shared_state.class_confs.get(cname_low, 50)
-            row = tk.Frame(conf_grid, bg=ui.PANEL)
-            row.grid(row=idx // 2, column=idx % 2, sticky="ew", padx=6, pady=2)
-            tk.Label(row, text=cname.upper(), width=11, font=(ui.FONT, -11), fg=ui.TEXT, bg=ui.PANEL, anchor="w").pack(side=tk.LEFT)
-            var = tk.IntVar(value=val)
-            self.conf_vars[cname_low] = var
-            ttk.Scale(row, from_=1, to=100, orient=tk.HORIZONTAL, variable=var, length=110).pack(side=tk.LEFT, padx=4)
-            tk.Entry(row, textvariable=var, width=4, bg=ui.FIELD, fg=ui.TEXT, bd=0, justify="center").pack(side=tk.LEFT)
-            var.trace_add("write", lambda *a, c=cname_low, v=var: self._update_class_conf(c, v))
-
-        # ── Right Column: DEFECT ALLOWANCE (in 2-column grid) ──
-        body_allow = sort_card(col_right, "DEFECT ALLOWANCE (MM)")
-        allow_grid = tk.Frame(body_allow, bg=ui.PANEL)
-        allow_grid.pack(fill=tk.X)
-        allow_grid.columnconfigure(0, weight=1)
-        allow_grid.columnconfigure(1, weight=1)
-        self.allow_vars = {}
-        allow_classes = [c for c in sorted(self.all_class_names) if not ("good" in c.lower() or bool(re.search(r'\b(s|w)w\d*', c.lower())))]
-        for idx, cname in enumerate(allow_classes):
-            cname_low = cname.lower()
-            val = self.shared_state.defect_allowances.get(cname_low, 0.0)
-            row = tk.Frame(allow_grid, bg=ui.PANEL)
-            row.grid(row=idx // 2, column=idx % 2, sticky="ew", padx=6, pady=2)
-            tk.Label(row, text=cname.upper(), width=13, font=(ui.FONT, -11), fg=ui.TEXT, bg=ui.PANEL, anchor="w").pack(side=tk.LEFT)
-            var = tk.DoubleVar(value=val)
-            self.allow_vars[cname_low] = var
-            tk.Entry(row, textvariable=var, width=5, bg=ui.FIELD, fg=ui.TEXT, bd=0, justify="center").pack(side=tk.LEFT, padx=4)
-            tk.Label(row, text="mm max", font=(ui.FONT, -10), fg=ui.MUTED, bg=ui.PANEL).pack(side=tk.LEFT)
+        # Per-class confidence, frames and allowance are on GRADING RULES (one place only).
+        self.conf_vars, self.allow_vars = {}, {}
 
         ui.FlatButton(sort_inner, "SAVE SORTING CONFIG", command=self._save_program, kind="primary", height=38, width=320, font=(ui.FONT, -13, "bold")).pack(pady=12)
 
@@ -6044,16 +6039,6 @@ except Exception as e:
             log.exception("Could not save the size configuration")
             messagebox.showerror("Save Error", f"Configuration NOT saved: {e}")
 
-    def _update_class_conf(self, cname, var):
-        try:
-            val = int(var.get())
-            self.shared_state.set_class_conf(cname, val)
-            if cname.lower() == "good_cashew":
-                self.shared_state.grading.setdefault("voting", {})["good_conf"] = val / 100.0
-                if hasattr(self, "grading_vars") and ("voting", "good_conf") in self.grading_vars:
-                    self.grading_vars[("voting", "good_conf")].set(f"{val / 100.0:g}")
-        except (ValueError, tk.TclError): pass
-
     def _add_priority_logic(self):
         vals = [v.get() for v in self.prio_vars] + [self.final_grade_var.get()]
         self.logic_tree.insert("", "end", values=vals)
@@ -6539,6 +6524,7 @@ except Exception as e:
                      ).pack(side=tk.RIGHT, padx=(8, 8), ipady=4)
             var.trace_add("write", changed)
             self.grading_vars[(section, key)] = var
+            return row.winfo_children()[0]
 
         def switch(body, label, var, note=""):
             row = tk.Frame(body, bg=ui.PANEL)
@@ -6569,7 +6555,8 @@ except Exception as e:
         number(body, "voting", "neck_min_frames", "GOOD: NECK view in at least (M)", "frames")
         tk.Label(body, text="M = 0: the not-rolled rule is on hold. A cashew whose NECK was never seen is still written to the log as \"would be not rolled\".",
                  font=(F, ui.F_SMALL), fg=ui.MUTED, bg=ui.PANEL, justify="left", anchor="w", wraplength=500).pack(fill=tk.X, pady=(0, 6))
-        number(body, "voting", "neck_weight", "TESTA vote from a NECK frame counts as", "frames")
+        self.lbl_neck_weight = number(body, "voting", "neck_weight", "TESTA vote from a NECK frame counts as", "frames")
+        self._show_neck_weight_state(g["views"]["rules"])
         number(body, "voting", "rejection_conf", "REJECTION (CNN): confidence at least", "0 - 1")
         number(body, "voting", "rejection_min_frames", "REJECTION (CNN): in at least", "frames")
         number(body, "rules", "min_object_mm", "Ignore objects smaller than (0 = off)", "mm")
@@ -6579,6 +6566,31 @@ except Exception as e:
         self.single_defect_var = tk.BooleanVar(value=bool(g["voting"].get("single_defect_blocks_good", False)))
         switch(body, "One defect frame blocks GOOD", self.single_defect_var,
                "ON: a single defect frame (below the frame limit) makes the cashew Undefined. OFF: it is ignored.")
+
+        body = panel(cols[0], "PER-CLASS RULES (empty = global value)",
+                     "UPW, OIL, PKW1, PKW2 and TESTA always use the values above. Allow mm: a skin patch up to this length is passed to size grading.")
+        grid = tk.Frame(body, bg=ui.PANEL)
+        grid.pack(fill=tk.X)
+        for c, word in enumerate(("confidence 0 - 1", "frames", "allow mm"), start=1):
+            tk.Label(grid, text=word, font=(F, -11), fg=ui.MUTED, bg=ui.PANEL).grid(row=0, column=c, padx=6)
+        skip = {normalize_name(n) for n in decision.CRITICAL_CLASSES + ["GOOD", "GOOD_CASHEW"]}
+        skin = {normalize_name(n) for n in g.get("skin_classes") or []}
+        self.class_rule_vars = {}
+        for r, name in enumerate([n for n in g["priority"] if normalize_name(n) not in skip], start=1):
+            tk.Label(grid, text=name, font=(F, ui.F_BODY), fg=ui.TEXT, bg=ui.PANEL, anchor="w").grid(row=r, column=0, sticky="w", pady=2)
+            stored = decision.class_rule(g.get("per_class"), name)
+            for c, key in enumerate(("conf", "min_frames", "allow_mm"), start=1):
+                if key == "allow_mm" and normalize_name(name) not in skin:
+                    continue                # only skin can be measured
+                var = tk.StringVar(value="" if stored.get(key) is None else f"{stored[key]:g}")
+                tk.Entry(grid, textvariable=var, width=7, bg=ui.FIELD, fg=ui.TEXT, insertbackground=ui.TEXT, bd=0, justify="center",
+                         font=(F, ui.F_BODY), highlightthickness=1, highlightbackground=ui.BORDER, highlightcolor=ui.ACCENT
+                         ).grid(row=r, column=c, padx=6, pady=2, ipady=3)
+                var.trace_add("write", changed)
+                self.class_rule_vars[(name, key)] = var
+        self.allowance_active_var = tk.BooleanVar(value=g.get("allowance_mode") == "ACTIVE")
+        switch(body, "Allowance ACTIVE (it changes decisions)", self.allowance_active_var,
+               "OFF = SHADOW: the defect size is measured and logged, with \"would be GOOD by allowance\"; nothing changes. 0 mm = off.")
 
         body = panel(cols[0], "PRIORITY (highest first)", "Before this list: tracking faults and DOUBLE go to the reject relay, REJECTION to its ejector (or the reject relay); skin together with another defect is UPW.")
         prio = tk.Frame(body, bg=ui.PANEL)
@@ -6689,6 +6701,12 @@ except Exception as e:
         tk.Label(bar, text="Saved with the settings file pneumatic_config.json (block \"grading\").", font=(F, ui.F_SMALL), fg=ui.MUTED,
                  bg=ui.PANEL).pack(side=tk.LEFT, padx=16)
 
+    def _show_neck_weight_state(self, rules):
+        """Without NECK limits no frame is ever NECK, so the NECK vote does nothing: say it next to the field."""
+        active = bool((rules or {}).get("NECK"))
+        self.lbl_neck_weight.config(text="TESTA vote from a NECK frame counts as" if active else "NECK testa vote (inactive: no view limits)",
+                                    fg=ui.TEXT if active else ui.MUTED)
+
     def _apply_grading_settings(self):
         g = copy.deepcopy(self.shared_state.grading)
         ints = {"defect_min_frames", "good_min_frames", "neck_min_frames", "neck_weight", "rejection_min_frames",
@@ -6703,15 +6721,20 @@ except Exception as e:
                         raise ValueError(f"{key} must be a whole number")
                     value = int(value)
                 g[section][key] = value
-                if key == "good_conf":
-                    c_val = int(round(value * 100))
-                    self.shared_state.set_class_conf("good_cashew", c_val)
-                    if hasattr(self, "conf_vars") and "good_cashew" in self.conf_vars:
-                        self.conf_vars["good_cashew"].set(c_val)
             if g["voting"]["neck_weight"] < 1 or g["voting"]["defect_min_frames"] < 1 or g["voting"]["good_min_frames"] < 1 or g["voting"]["rejection_min_frames"] < 1:
                 raise ValueError("frame counts and the NECK weight must be at least 1")
             if g["segmentation"]["blue_h_min"] >= g["segmentation"]["blue_h_max"] or g["segmentation"]["blue_h_max"] > 179:
                 raise ValueError("belt hue: from must be below to, at most 179")
+            per_class = {}
+            for (name, key), var in self.class_rule_vars.items():
+                text = var.get().strip()
+                if not text:
+                    continue
+                value = float(text)
+                if value < 0 or (value == 0 and key != "allow_mm") or (key == "conf" and value > 1) or (key == "min_frames" and value != int(value)):
+                    raise ValueError(f"{name} {key}: {text}")
+                per_class.setdefault(name, {})[key] = int(value) if key == "min_frames" else value
+            g["per_class"] = per_class
             rules = {view: {} for view in view_features.VIEWS}
             for view in view_features.VIEWS:
                 for name in view_features.FEATURES:
@@ -6728,6 +6751,8 @@ except Exception as e:
         g["voting"]["single_defect_blocks_good"] = bool(self.single_defect_var.get())
         g["priority"] = list(self.priority_list.get(0, tk.END))
         g["views"]["rules"] = rules
+        g["allowance_mode"] = "ACTIVE" if self.allowance_active_var.get() else "SHADOW"
+        self._show_neck_weight_state(rules)
         g["views"]["show_values"] = bool(self.show_values_var.get())
         g["frame_log"]["enabled"] = bool(self.frame_log_var.get())
         with self.shared_state.lock:

@@ -16,7 +16,7 @@ from pathlib import Path
 log = logging.getLogger("cashew_log")
 
 CSV_FIELDS = ["time", "id", "roi", "frames", "frames_used", "result", "reason", "reject", "good_frames", "neck_frames",
-              "seen", "votes", "views", "cnn_sw_votes", "length_px", "width_px", "area_px", "length_mm", "width_mm",
+              "seen", "votes", "views", "cnn_sw_votes", "length_px", "width_px", "area_px", "length_mm", "width_mm", "defect_mm",
               "L", "a", "b", "dark_pct_max", "red_pct_max", "spots_max", "speed_px_ms", "t_cross_ms",
               "grade", "relay", "fire", "late", "shadow"]
 
