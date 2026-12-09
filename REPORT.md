@@ -4,6 +4,18 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-09 (38): Colour Size autosave while RUNNING (step 1 of PLAN section 14)
+
+Owner: changes must apply live, be saved by themselves, and show a small notice; no "stop the machine" messages.
+Colour Size page: every edit is applied and saved 0.8 s after the last key, also while RUNNING; no question, no pop-up. The notice
+"Autosaved HH:MM:SS" appears in the bar at the top of the page (green); a wrong value is not applied and the bar says why (red).
+Changes are logged as `AUTOSAVE COLOUR & SIZE` in `logs/settings_changes.log`. The "Stop first" refusals are gone for COLOUR SPLIT,
+SIZE GRADES READY and APPLY SUGGESTION (their yes/no questions stay as they were). Tests 303 OK; self-test `tools/selftest_autosave.py`
+(fake PLC, temporary settings): applied, file written, log line, bad value refused. **Takes effect when the program is restarted.**
+Not done yet: Pneumatic, Sorting Logic, mapping pages. Not tested on the machine.
+
+---
+
 ## 2026-12-08 (37): p12 applied: second W320 ejector "W320 (1)", LENGTH SPLIT
 
 Applied while STOPPED. Changes on top of the proposal: default mode LENGTH SPLIT with split 24.66 mm; ticking W320 (1) in the ejector picker unticks the SW names on

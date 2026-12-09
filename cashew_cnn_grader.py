@@ -7079,6 +7079,7 @@ except Exception as e:
         def changed(*_):
             if hasattr(self, "lbl_cs_unsaved"):
                 self.lbl_cs_unsaved.config(text="●  UNSAVED CHANGES")
+                self._cs_autosave_later()
         self._cs_changed = changed
 
         def rule(parent):
@@ -7352,10 +7353,6 @@ except Exception as e:
         """COLOUR SPLIT: off = every GOOD cashew uses the WW (W) grades; on = SW / WW by the threshold."""
         ss = self.shared_state
         saved = {**colour_size.COLOUR_DEFAULTS, **ss.size_config.get("colour", {})}
-        if ss.phase == "RUNNING":
-            messagebox.showwarning("Stop first", "Stop the machine before switching the colour split.")
-            self.cs_split_switch.set(saved["enabled"])
-            return
         if on and saved.get("threshold") is None:
             messagebox.showwarning("Colour split", "No SW / WW threshold is saved yet.\n\nSet the threshold (type it, or TEACH WW / TEACH SW and "
                                                    "APPLY SUGGESTION), press SAVE COLOUR & SIZE, then switch COLOUR SPLIT on.")
@@ -7400,9 +7397,6 @@ except Exception as e:
         suggestion = self._colour_suggestion
         if not suggestion:
             return
-        if self.shared_state.phase == "RUNNING":
-            messagebox.showwarning("Stop first", "Stop the machine before applying the colour threshold.")
-            return
         best = suggestion["metrics"][suggestion["best"]]
         self.cs_metric.set(self._metric_names[suggestion["best"]])
         self.cs_side.set("ABOVE" if best["sw_above"] else "BELOW")
@@ -7444,10 +7438,6 @@ except Exception as e:
         OFF: SHADOW - the grade is only logged ("would be W240") and GOOD goes to the reject ejector."""
         ss = self.shared_state
         was = bool(ss.size_config.get("size_ready", False))
-        if ss.phase == "RUNNING":
-            messagebox.showwarning("Stop first", "Stop the machine before switching SIZE GRADES READY.")
-            self.cs_ready_switch.set(was)
-            return
         if on:
             missing = self._size_ready_blockers()
             if missing:
@@ -7522,12 +7512,35 @@ except Exception as e:
         self._size_teach = None
         self._refresh_colour_size(force=True)
 
-    def _save_colour_size(self):
+    AUTOSAVE_DELAY_MS = 800         # after the last key: typing "24.5" is not saved as "2", "24", "24.5"
+
+    def _cs_autosave_later(self):
+        """Every change on the Colour Size page is applied and saved by itself, also while RUNNING (owner, 2026-12-09)."""
+        job = getattr(self, "_cs_autosave_job", None)
+        if job is not None:
+            self.after_cancel(job)
+        self._cs_autosave_job = self.after(self.AUTOSAVE_DELAY_MS, self._cs_autosave_now)
+
+    def _cs_autosave_now(self):
+        self._cs_autosave_job = None
+        try:
+            self._save_colour_size(auto=True)
+        except Exception:
+            log.exception("Colour & Size autosave failed")
+            self.lbl_cs_saved.config(text="NOT autosaved: internal error, see grader.log", fg=ui.BAD)
+
+    def _save_colour_size(self, auto=False):
         """SAVE COLOUR & SIZE: asks with the list old -> new, saves the size table, the colour value / threshold / side,
-        shape limits and the double length, and logs every change."""
+        shape limits and the double length, and logs every change.
+        auto=True (autosave after a change, also while RUNNING): no question, no pop-up; a wrong value is not applied and
+        the reason is shown next to the SAVE button; the new values are used by the next decision."""
         ss = self.shared_state
-        if ss.phase == "RUNNING":
-            messagebox.showwarning("Stop first", "Stop the machine before saving colour and size settings.")
+
+        def refuse(title, message):
+            if auto:
+                self.lbl_cs_saved.config(text=f"NOT autosaved: {message}", fg=ui.BAD)
+            else:
+                messagebox.showerror(title, message)
             return False
         try:
             number = lambda var: float(var.get().strip().replace(",", "."))
@@ -7537,31 +7550,23 @@ except Exception as e:
                       "split_mm": number(self.cs_second_split) if self.cs_second_split.get().strip() else None}
             grades = self._cs_grades_from_fields()
         except ValueError:
-            messagebox.showerror("Colour & Size", "Please check the numbers: one field is not a number.")
-            return False
+            return refuse("Colour & Size", "one field is not a number.")
         for grade, row in grades.items():
             if row["l_min"] is not None and row["l_max"] is not None and row["l_min"] >= row["l_max"]:
-                messagebox.showerror("Colour & Size", f"{grade}: MIN length must be below MAX length.")
-                return False
+                return refuse("Colour & Size", f"{grade}: MIN length must be below MAX length.")
             if any(v is not None and v < 0 for v in row.values()):
-                messagebox.showerror("Colour & Size", f"{grade}: a length cannot be negative.")
-                return False
+                return refuse("Colour & Size", f"{grade}: a length cannot be negative.")
         if double_length <= 0:
-            messagebox.showerror("Colour & Size", "Sizes must be above 0.")
-            return False
+            return refuse("Colour & Size", "sizes must be above 0.")
         if second["mode"] == second_ejector.SPLIT and not second["split_mm"]:
-            messagebox.showerror("Colour & Size", "LENGTH SPLIT needs a split length in mm.")
-            return False
+            return refuse("Colour & Size", "LENGTH SPLIT needs a split length in mm.")
         colour_cfg = self._cs_colour_cfg()
         if self.cs_threshold_var.get().strip() and colour_cfg["threshold"] is None:
-            messagebox.showerror("Colour & Size", "The SW / WW threshold is not a number.")
-            return False
+            return refuse("Colour & Size", "the SW / WW threshold is not a number.")
         if colour_cfg["enabled"] and colour_cfg["threshold"] is None:
-            messagebox.showerror("Colour & Size", "COLOUR SPLIT is on: the threshold cannot be empty. Switch COLOUR SPLIT off first.")
-            return False
+            return refuse("Colour & Size", "COLOUR SPLIT is on: the threshold cannot be empty. Switch COLOUR SPLIT off first.")
         if ss.size_config.get("size_ready") and not any(colour_size.has_limits(grades[n]) for n in colour_size.WW_GRADES):
-            messagebox.showerror("Colour & Size", "SIZE GRADES READY is on: the W grades cannot all be empty. Switch it off first.")
-            return False
+            return refuse("Colour & Size", "SIZE GRADES READY is on: the W grades cannot all be empty. Switch it off first.")
         old_grades = {n: {k: r.get(k) for k in ("l_min", "l_max")} for n, r in colour_size.grades_or_default(ss.size_config.get("grades")).items()}
         old_colour = {**colour_size.COLOUR_DEFAULTS, **ss.size_config.get("colour", {})}
         keys = ("metric", "threshold", "sw_above")
@@ -7575,7 +7580,7 @@ except Exception as e:
             self.lbl_cs_unsaved.config(text="")
             self.lbl_cs_saved.config(text="Nothing was changed.", fg=ui.MUTED)
             return True
-        if not messagebox.askyesno("Save colour & size", "Save these changes?\n\n" + "\n".join(lines[:30]) + ("\n..." if len(lines) > 30 else "")
+        if not auto and not messagebox.askyesno("Save colour & size", "Save these changes?\n\n" + "\n".join(lines[:30]) + ("\n..." if len(lines) > 30 else "")
                                    + ("\n\nSIZE GRADES READY is ON: the new table is used for firing at once." if ss.size_config.get("size_ready") else "")):
             return False
         pending = getattr(self, "_size_taught_pending", {})
@@ -7595,9 +7600,10 @@ except Exception as e:
         g["shape"].update(shape)
         g["double"]["max_single_length_mm"] = double_length
         ss.set_grading(g)                           # also writes the settings file
-        self._log_settings("SAVE COLOUR & SIZE", lines)
+        self._log_settings("AUTOSAVE COLOUR & SIZE" if auto else "SAVE COLOUR & SIZE", lines)
         self.lbl_cs_unsaved.config(text="")
-        self.lbl_cs_saved.config(text=f"Saved {datetime.now():%H:%M:%S}: {len(lines)} change(s), logged in logs/settings_changes.log", fg=ui.GOOD)
+        self.lbl_cs_saved.config(text=(f"✔ Autosaved {datetime.now():%H:%M:%S}" if auto else f"Saved {datetime.now():%H:%M:%S}")
+                                 + f": {len(lines)} change(s), logged in logs/settings_changes.log", fg=ui.GOOD)
         self._refresh_colour_size(force=True)
         return True
 
