@@ -794,3 +794,38 @@ PC-side change (new engine `plc_pulse`, a subclass of the image engine, same `fi
 
 Risks: the PLC scan time adds to the start error (ask the PLC program for its scan time); the PC and PLC pulse registers must agree (read-back at START);
 a PLC program change is needed and has to be tested with the valves disconnected first.
+
+---
+
+## 14. Live change and AUTOSAVE while RUNNING (PROPOSAL, 2026-12-09: not built, waiting for approval)
+
+**Owner's wish:** changing a value in the UI (colour, size, ejector / pneumatic settings, ...) while RUNNING should take effect at once, be saved
+automatically, and show a small "Autosaved" notice.
+
+**Today:** these actions are refused while RUNNING with a "Stop first" message (`_save_colour_size`, COLOUR SPLIT, SIZE GRADES READY, colour threshold,
+PASS / FIRE, `_save_vision_settings`, camera source, PLC connection, white calibration, flow / line). Saving is by a SAVE button (some with a confirm
+list old -> new). The grading loop reads `size_config`, `grading` and the mapping from `shared_state` each cashew.
+
+**Proposed build (in order, one commit each, tests after each):**
+1. `autosave.py`: one small helper. A page calls `autosave.changed(section)` after a valid edit; it waits 600 ms (so typing is not saved per
+   key), validates, swaps the new values into `shared_state` under `shared_state.lock` (one atomic swap, never half-written), writes the file
+   (temp file + rename), logs old -> new in `logs/settings_changes.log`, and shows "Autosaved HH:MM:SS" as a small label that fades after 2 s.
+   A value that fails validation is NOT applied or saved; the field turns red and the notice says "not saved: <reason>".
+2. Pages in this first round (value fields only): Colour Size (size table, colour threshold, double length, shape limits), Pneumatic
+   (pulse, distance, delay, speed), Sorting Logic / Grading rules (voting, confidences), class -> ejector mapping.
+3. The "Stop first" guard is removed ONLY for those value fields. It stays for everything that changes hardware or camera state:
+   camera source / reopen, PLC connection, white calibration, ROI / decision line / flow direction, training, model change, ejector check, manual fire.
+4. An ejector pulse that is already waiting keeps the delay it was scheduled with (only new decisions use the new values). A cashew is graded
+   with ONE consistent settings snapshot (taken when its decision is made), never half old / half new.
+5. Tests with a fake PLC: change while RUNNING -> next decision uses the new value, the file holds it, the log line exists, an invalid value is
+   rejected, a half-typed value is never applied. `tests/test_tracking_replay.py` stays green. Self-test extended.
+
+**Questions for the owner (no guessing):**
+- Q1. The three switches COLOUR SPLIT, SIZE GRADES READY and PASS / FIRE decide where cashews go. Should they also change live while RUNNING
+  (proposal: yes, but with the usual confirm question; the confirm is shown even while RUNNING), or stay "Stop first"?
+- Q2. The SAVE COLOUR & SIZE confirm list (old -> new): remove it for live fields (the change is in `settings_changes.log` anyway), or keep it?
+- Q3. A mapping change (class -> ejector) while RUNNING: allow live (proposal: yes, new decisions only), or stay STOPPED-only?
+- Q4. Where should the "Autosaved" notice be: bottom-right corner of the window (proposal), or next to the field that changed?
+- Q5. Should the SAVE buttons stay (as a manual "save now") or disappear?
+
+**Not testable without the machine:** the effect on real valves and timing while values change under load.
