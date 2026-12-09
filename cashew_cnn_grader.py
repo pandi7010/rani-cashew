@@ -2996,9 +2996,6 @@ class App(tk.Tk):
         if blocked:
             messagebox.showinfo("PASS / FIRE", blocked)
             return
-        if ss.phase == "RUNNING":
-            messagebox.showwarning("Stop first", "Stop the machine before changing PASS / FIRE of a class.")
-            return
         good = [c for c in g.get("good_classes", [])]
         is_pass = any(normalize_name(c) == normalize_name(name) for c in good)
         relay = ss.mapping_t1.get(normalize_name(name))
@@ -4121,9 +4118,6 @@ class App(tk.Tk):
         self.net_plc_status.pack(side=tk.LEFT, padx=14)
 
         def _apply_plc_settings():
-            if self.shared_state.phase == "RUNNING":
-                messagebox.showwarning("Stop first", "Stop the machine before changing the PLC connection.")
-                return
             try:
                 ip = self.net_plc_ip_var.get().strip()
                 port = int(self.net_plc_port_var.get().strip())
@@ -5314,10 +5308,8 @@ except Exception as e:
         def change_flow(flow):
             if flow == self.shared_state.flow_direction:
                 return
-            if self.shared_state.phase == "RUNNING":
-                messagebox.showwarning("Stop first", "Stop the machine before changing the decision line or the flow direction.")
-            else:
-                self.shared_state.set_flow_direction(flow)
+            self.shared_state.set_flow_direction(flow)          # also while RUNNING (owner, 2026-12-09)
+            self._log_settings("FLOW DIRECTION", [f"{self.shared_state.flow_direction}"])
             show_current_direction()
 
         def on_orientation(_event=None):
@@ -5593,9 +5585,6 @@ except Exception as e:
 
     def _save_vision_settings(self):
         """SAVE VISION SETTINGS: calibration, colour gain and the camera settings; ROIs and line are saved with them."""
-        if self.shared_state.phase == "RUNNING":
-            messagebox.showwarning("Stop first", "Stop the machine before saving the vision settings.")
-            return
         mm, px_mm = self._calibration_from_ui(1)
         mm2, px_mm2 = self._calibration_from_ui(2)
         for number, value in ((1, px_mm), (2, px_mm2)):

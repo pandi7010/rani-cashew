@@ -4,6 +4,17 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-09 (39): "Stop first" removed from value changes
+
+Owner: on any page a changed value must not ask to stop the machine. Removed the refusal for PASS / FIRE, the PLC connection, the flow
+direction (now logged) and SAVE VISION SETTINGS (calibration, colour gain, camera numbers). **Kept on purpose** (not values; they change
+the machine itself): DRAW ROI / SET LINE (they leave RUNNING), camera SOURCE change (the camera must be reopened), TEACH WHITE (needs a white
+sheet over the camera), training and confusion check (same graphics card), manual fire and ejector check (valves). Tests 303 OK; self-test
+without traceback. Still open: autosave (no SAVE button) for Pneumatic, Sorting Logic, mapping and Vision pages; those pages still save with their button.
+Not tested on the machine. Takes effect when the program is restarted.
+
+---
+
 ## 2026-12-09 (38): Colour Size autosave while RUNNING (step 1 of PLAN section 14)
 
 Owner: changes must apply live, be saved by themselves, and show a small notice; no "stop the machine" messages.
