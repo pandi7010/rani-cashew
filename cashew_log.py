@@ -6,6 +6,7 @@ Writing happens in its own thread so the grading loop never waits for the disk.
 """
 import csv
 import json
+import disk_guard
 import logging
 import queue
 import threading
@@ -68,7 +69,7 @@ class CashewLog:
             try:
                 day = when.strftime("%Y%m%d")
                 self._write_csv(self.folder / f"cashews_{day}.csv", when, row)
-                if frames is not None and self.frames_enabled:
+                if frames is not None and self.frames_enabled and disk_guard.has_room(self.folder):
                     with open(self.folder / f"frames_{day}.jsonl", "a", encoding="utf-8") as f:
                         f.write(json.dumps({"time": when.isoformat(timespec="milliseconds"), "id": row.get("id"),
                                             "result": row.get("result"), "frames": frames}, separators=(",", ":")) + "\n")

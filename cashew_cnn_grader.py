@@ -50,6 +50,7 @@ import ejector_check
 import ejector_check_ui
 import production_capture
 import undefined_capture
+import disk_guard
 import detect_capture
 import colour_size
 import perf
@@ -1211,7 +1212,7 @@ class ProcessingThread(threading.Thread):
                 if self.shared_state.take_teach_belt_request():
                     self._teach_belt(frame_full, state)
 
-                if self.shared_state.check_and_clear_capture():
+                if self.shared_state.check_and_clear_capture() and disk_guard.has_room(app_paths.BASE_DIR):
                     folder_name = self.shared_state.get_active_capture_folder()
                     target_dir = os.path.join(DATASET_DIR, folder_name)
                     os.makedirs(target_dir, exist_ok=True)
@@ -1685,7 +1686,7 @@ class ProcessingThread(threading.Thread):
         x1, y1, x2, y2 = [int(v) for v in trk.box]
         pad = 20
         g_crop = clean_frame[max(0, y1 - pad):min(clean_frame.shape[0], y2 + pad), max(0, x1 - pad):min(clean_frame.shape[1], x2 + pad)]
-        if g_crop.size == 0 or not self.shared_state.increment_golden_capture():
+        if g_crop.size == 0 or not disk_guard.has_room(app_paths.BASE_DIR) or not self.shared_state.increment_golden_capture():
             return
         timestamp_ms = int(time.time() * 1000)
         c_type = self.shared_state.golden_capture_type

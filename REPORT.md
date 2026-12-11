@@ -4,6 +4,17 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-11 (41): saving stops when the disk is nearly full
+
+Owner: when the disk is almost full, every picture capture must stop and the software must keep working as before.
+**Already stopped below 20 GB free** (existing, unchanged): captures/undefined and captures/double, detects/, the production inbox, the frame recorder
+(needs 2 GB to start). **Added now** (`disk_guard.py`, same 20 GB limit as the DISK SPACE LOW alarm, free space checked every 5 s, an unreadable disk counts
+as "room"): golden crops / full frames (dataset auto capture), Dataset Capture page saves, and `logs/frames_*.jsonl` (the biggest log).
+**Kept on purpose:** `cashews_*.csv`, settings and manual-fire logs (small, needed as record). Nothing is deleted. Saving resumes by itself when space is free again.
+Tests 307 OK (4 new). Today the disk has about 32 GB free, so the 20 GB limit leaves about 12 GB. Not tested on a really full disk. Takes effect when the program is restarted.
+
+---
+
 ## 2026-12-11 (40): Pneumatic page autosave (step 2 of PLAN section 14)
 
 Every value on the Pneumatic page (distance, delay, offset, per-row pulse, "set all" pulse, conveyor speed, average cashew weight) and every
