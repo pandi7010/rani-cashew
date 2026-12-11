@@ -1,0 +1,22 @@
+# Extra part of tools/ui_selftest.py: Pneumatic autosave while RUNNING (value applied, file written, notice shown, bad value not applied).
+app._switch_page("Pneumatic")
+pump(0.5)
+app._on_start_stop()
+pump(0.5)
+print("== pneumatic autosave while RUNNING: state", app.shared_state.phase)
+asked_before = len(asked)
+var = app.pulse_vars[5]
+old = app.shared_state.pulses_ms[4]
+new = str(old + 7)
+var.set(new)
+pump(0.3)
+print("  0.3 s after the key: file still old:", json.load(open(g.CFG_PATH)).get("pulses_ms", {}).get("5") != int(new))
+pump(1.3)
+print("  in file:", json.load(open(g.CFG_PATH))["pulses_ms"]["5"], "| applied", old, "->", app.shared_state.pulses_ms[4], "| notice:", app.lbl_pn_saved.cget("text")[:30], "| question asked:", len(asked) != asked_before)
+app.conveyor_speed_var.set("abc")
+pump(1.3)
+print("  bad speed: state keeps", app.shared_state.conveyor_speed_mm_s)
+var.set(str(old))
+pump(1.3)
+app._on_start_stop()
+pump(0.3)

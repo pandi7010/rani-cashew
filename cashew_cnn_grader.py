@@ -2759,9 +2759,12 @@ class App(tk.Tk):
         self.common_pulse_var = tk.StringVar(value=str(self.shared_state.common_pulse_ms))
         number_row("Pulse: set all ejectors", self.common_pulse_var, "ms")
         self.common_pulse_var.trace_add("write", self._update_common_pulse)
+        self.weight_var.trace_add("write", lambda *_: self._pn_autosave_later())
+        self.common_pulse_var.trace_add("write", lambda *_: self._pn_autosave_later())
         self.conveyor_speed_var = tk.StringVar(value=str(int(getattr(self.shared_state, 'conveyor_speed_mm_s', 300))))
         number_row("Conveyor speed", self.conveyor_speed_var, "mm/s")
         self.conveyor_speed_var.trace_add("write", self._update_conveyor_speed)
+        self.conveyor_speed_var.trace_add("write", lambda *_: self._pn_autosave_later())
         ui.FlatButton(tools, "RECALCULATE DELAYS", command=self._recalculate_all_from_distances, kind="muted", height=30).pack(pady=(4, 2), **pad)
         tk.Label(tools, text="delay = distance / speed - pulse / 2", font=(F, -11), fg=ui.MUTED, bg=ui.PANEL).pack(**pad)
         tk.Frame(tools, bg=ui.BORDER, height=1).pack(pady=8, **pad)
@@ -2865,6 +2868,8 @@ class App(tk.Tk):
                 delay_entry = field(grid, delay, 6)
                 delay_entry.grid(row=r, column=5, sticky="w", pady=1)
                 self.dist_vars[i], self.act_vars[i] = dist, delay
+                dist.trace_add("write", lambda *_: self._pn_autosave_later())
+                delay.trace_add("write", lambda *_: self._pn_autosave_later())
                 offset = tk.StringVar(value=f"{self.shared_state.offset_mm[i - 1]:g}")
                 offset_entry = field(grid, offset, 6)
                 offset_entry.grid(row=r, column=5, sticky="w", pady=1)
@@ -2874,11 +2879,13 @@ class App(tk.Tk):
                 calc_lbl = tk.Label(grid, text="", font=(F, -12, "bold"), fg=ui.ACCENT, bg=ui.PANEL, anchor="e", width=5)
                 calc_lbl.grid(row=r, column=11, sticky="e")
                 self.offset_vars[i] = offset
+                offset.trace_add("write", lambda *_: self._pn_autosave_later())
                 self._pn_delay_entries[i], self._pn_offset_entries[i], self._pn_line_lbls[i], self._pn_calc_lbls[i] = delay_entry, offset_entry, line_lbl, calc_lbl
                 pulse = tk.StringVar(value=str(self.shared_state.pulses_ms[i - 1]))
                 field(grid, pulse, 5).grid(row=r, column=6, sticky="w", pady=1)
                 self.pulse_vars[i] = pulse
                 pulse.trace_add("write", lambda *_, ii=i: self._update_row_pulse(ii))
+                pulse.trace_add("write", lambda *_: self._pn_autosave_later())
                 # lightning button: one click fires this ejector's PLC coil at once, with the pulse of this row
                 ui.FlatButton(grid, "⚡", command=lambda x=i: self._pulse_and_flash(x), kind="danger", height=22, width=34, font=(F, -12, "bold")).grid(row=r, column=7, sticky="w", padx=(4, 4))
                 status = tk.Label(grid, text="", font=(F, -11), fg=ui.MUTED, bg=ui.PANEL, anchor="w", width=11)
@@ -3109,7 +3116,9 @@ class App(tk.Tk):
             if when >= getattr(self, "_manual_at", 0.0):
                 self._show_manual_result(self._result_text(shown, result) + (f"  ({error})" if error else ""), result == "SENT")
         dirty = getattr(self, "_mapping_dirty", False)
-        self.lbl_pn_saved.config(text="●  mapping changed, not saved" if dirty else "All changes saved", fg=ui.WARN if dirty else ui.MUTED)
+        if dirty or not getattr(self, "_pn_autosave_job", None) and not getattr(self, "_pn_autosave_problem", False) and \
+                not str(self.lbl_pn_saved.cget("text")).startswith("✔"):
+            self.lbl_pn_saved.config(text="●  changed, saving ..." if dirty else "All changes saved", fg=ui.WARN if dirty else ui.MUTED)
         self._refresh_timing()
 
     # ------------------------------------------------------------------ fire timing on the Pneumatic page (belt_timing.py)
@@ -5980,8 +5989,29 @@ except Exception as e:
         except Exception:
             pass
 
-    def _save_pneumatics(self):
+    def _pn_autosave_later(self):
+        """Pneumatic values and the class -> ejector mapping are applied and saved by themselves, also while RUNNING."""
+        if getattr(self, "_pn_building", False) or not hasattr(self, "lbl_pn_saved"):
+            return
+        job = getattr(self, "_pn_autosave_job", None)
+        if job is not None:
+            self.after_cancel(job)
+        self._pn_autosave_job = self.after(self.AUTOSAVE_DELAY_MS, self._pn_autosave_now)
+
+    def _pn_autosave_now(self):
+        self._pn_autosave_job = None
+        try:
+            self._save_pneumatics(auto=True)
+        except Exception:
+            log.exception("Pneumatics autosave failed")
+            self.lbl_pn_saved.config(text="NOT autosaved: internal error, see grader.log", fg=ui.BAD)
+
+    def _save_pneumatics(self, auto=False):
         problems = self._mapping_problems()
+        if problems and auto:
+            self._pn_autosave_problem = True
+            self.lbl_pn_saved.config(text="NOT autosaved: " + problems[0], fg=ui.BAD)
+            return
         if problems:
             messagebox.showerror("SAVE PNEUMATICS", "NOT saved. Repair the class -> ejector mapping first:\n\n" + "\n".join(problems))
             return
@@ -6024,8 +6054,14 @@ except Exception as e:
                 pass
             self.shared_state.save_to_config(CFG_PATH)
             self._mapping_dirty = False
-            log.info("Pneumatics saved (delays, distances, class -> ejector mapping)")
+            self._pn_autosave_problem = False
+            log.info("Pneumatics %s (delays, distances, class -> ejector mapping)", "autosaved" if auto else "saved")
+            if auto:
+                self.lbl_pn_saved.config(text=f"✔ Autosaved {datetime.now():%H:%M:%S}", fg=ui.GOOD)
         except Exception as e:
+            if auto:
+                self.lbl_pn_saved.config(text=f"NOT autosaved: {e}", fg=ui.BAD)
+                return
             messagebox.showerror("Save Error", f"Failed to save pneumatics: {e}")
 
     def _save_program(self):
@@ -6259,6 +6295,7 @@ except Exception as e:
             self._mapping_dirty = True
             self._update_all_map_labels()
             win.destroy()
+            self._pn_autosave_later()
 
         buttons = tk.Frame(win, bg=ui.BG)
         buttons.pack(fill=tk.X, padx=20, pady=16)

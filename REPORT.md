@@ -4,6 +4,17 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-11 (40): Pneumatic page autosave (step 2 of PLAN section 14)
+
+Every value on the Pneumatic page (distance, delay, offset, per-row pulse, "set all" pulse, conveyor speed, average cashew weight) and every
+class -> ejector mapping change is applied and saved 0.8 s after the last key, also while RUNNING. No question, no pop-up. The line above
+SAVE PNEUMATICS shows "Autosaved HH:MM:SS" (green); if the mapping has a problem (`_mapping_problems`) nothing is saved and the line says why
+(red). The SAVE PNEUMATICS button stays as "save now". Values are still applied to `shared_state` as you type (as before); autosave now also writes the file.
+Self-test `tools/selftest_autosave_pneumatic.py` (fake PLC): file written, notice shown, no question asked. Tests 303 OK.
+Not done yet: Sorting Logic and Vision pages. Not tested on the machine. Takes effect when the program is restarted.
+
+---
+
 ## 2026-12-09 (39): "Stop first" removed from value changes
 
 Owner: on any page a changed value must not ask to stop the machine. Removed the refusal for PASS / FIRE, the PLC connection, the flow
