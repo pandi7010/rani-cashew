@@ -2376,9 +2376,12 @@ class App(tk.Tk):
             # window is first shown so the window manager never maximises or moves it.
             self.overrideredirect(True)
             self.geometry(f"1920x1080+{self.winfo_screenwidth() + 2000}+0")
-        else:
+        elif os.environ.get("GSN_WINDOWED"):             # development only: a normal window
             self.geometry("1800x900+10+10")
             self.attributes("-zoomed", True)
+        else:
+            # KIOSK (owner, 2026-12-11): the whole screen, no title bar, no top bar, no dock. See _kiosk_guard.
+            self.attributes("-fullscreen", True)
         self.configure(bg=ui.BG)
         
         self.colors = {     # the palette of ui_theme.py under the names the older pages use
@@ -2529,7 +2532,26 @@ class App(tk.Tk):
         self.processing_thread.start()
         
         self._update_loop()
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.protocol("WM_DELETE_WINDOW", self._on_exit)          # the X button / Alt+F4 ask for the exit password like EXIT
+        if not os.environ.get("GSN_UI_OFFSCREEN") and not os.environ.get("GSN_WINDOWED"):
+            self.after(1000, self._kiosk_guard)
+
+    KIOSK_CHECK_MS = 1000
+
+    def _kiosk_guard(self):
+        """Keep the program full screen and in front: if it was minimised, lost full screen, or another program took the focus, bring it back
+        (checked once a second). Our own dialogs and tool windows are left alone. Cannot stop the operating system's own shortcuts."""
+        try:
+            if self.state() == "iconic":
+                self.deiconify()
+            if not self.attributes("-fullscreen"):
+                self.attributes("-fullscreen", True)
+            if self.focus_displayof() is None:
+                self.lift()
+                self.focus_force()
+        except Exception:
+            log.debug("kiosk guard", exc_info=True)
+        self.after(self.KIOSK_CHECK_MS, self._kiosk_guard)
 
     def _setup_styles(self):
         style = ttk.Style(self)
