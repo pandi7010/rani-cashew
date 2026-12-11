@@ -51,6 +51,7 @@ import ejector_check_ui
 import production_capture
 import undefined_capture
 import disk_guard
+import machine_ui
 import detect_capture
 import colour_size
 import perf
@@ -3535,6 +3536,9 @@ class App(tk.Tk):
         self.feed_btn.pack(side=tk.LEFT)
         self.golden_pneumatic_btn = ui.FlatButton(ops, "Auto Capture", command=toggle_golden, height=32, width=165)
         self.golden_pneumatic_btn.pack(anchor="w")
+
+        self.machine_card = machine_ui.MachineCard(p_prod, self)      # MANUAL / AUTO motors + feeders (simulated); only watches START / STOP
+        self.machine_card.pack(fill=tk.X, pady=(ui.GRID, 0))
 
         self.alarm_box = tk.Frame(p_prod, bg=ui.mix(ui.PANEL, ui.BAD, 0.18), highlightthickness=1, highlightbackground=ui.BAD)
         tk.Label(self.alarm_box, text="ALARMS", font=(F, ui.F_SMALL, "bold"), fg=ui.BAD, bg=self.alarm_box.cget("bg")).pack(anchor="w", padx=12, pady=(8, 0))

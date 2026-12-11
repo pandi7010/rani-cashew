@@ -4,6 +4,23 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-11 (43): MACHINE card, MANUAL / AUTO for 2 motors + 3 feeders (PLAN section 15, UI only, simulated)
+
+Owner's answers used: the **existing START / STOP button** is the only button; devices follow it. **AUTO:** START -> grading RUNNING as always, and in
+parallel Motor 1 -> Motor 2 -> Feeder 1 -> Feeder 2 -> Feeder 3, each one **when the one before reports RUNNING** (signal, no fixed delay). Grading does
+not wait for the sequence. A device **error** stops the sequence there: later devices stay OFF (Feeder 3 can not start), earlier ones **stay ON**, the
+card names the device and the reason. **STOP:** devices stop in reverse (Feeder 3 first ... Motor 1 last), each when the one after it has stopped.
+**ALL SWITCH OFF:** every device OFF at once. **MANUAL:** each device has its own ON / OFF button; START / STOP does not touch the devices.
+The mode is saved in `machine_mode.json` (opens in MANUAL by default; devices always open OFF).
+**Grading code not touched:** `machine_sequence.py` (logic) and `machine_ui.py` (card) only WATCH `shared_state.phase`; in `cashew_cnn_grader.py` only
+two lines on the Home page (create and place the card) and one import. **Simulated:** `FakeMachineIO`, nothing is written to the PLC; the card says so,
+and has "sim. fault" boxes to see the error behaviour. The existing CONVEYOR / FEEDER buttons (real M140 / M141) are unchanged and still separate; to decide at integration time.
+Tests 321 OK (9 new); self-test `tools/selftest_machine.py`: AUTO order, reverse stop, fault at Feeder 1 -> Feeder 3 never ON, ALL SWITCH OFF, MANUAL.
+**Open (needs your value):** no timeout: a device that never reports RUNNING and never reports an error makes the sequence wait for ever ("waiting for its
+RUNNING signal"). Do you want a timeout (how many seconds) that counts as an error? Not tested on the machine. Takes effect when the program is restarted.
+
+---
+
 ## 2026-12-11 (42): camera: automatic USB reset when reconnecting does not work
 
 **Already there (unchanged):** `CameraThread` retries every 1 s and reopens the camera when frames stop for 2 s.
