@@ -3385,6 +3385,10 @@ class App(tk.Tk):
             self.shared_state.missed_rejects = []
 
     def _on_exit(self):
+        import supervisor
+        if not self._ask_password("Exit", supervisor.EXIT_KEY, "exit"):
+            log.warning("EXIT refused: no or wrong password")
+            return
         if messagebox.askyesno("Exit", "Close the grader program?"):
             self._on_close()
 

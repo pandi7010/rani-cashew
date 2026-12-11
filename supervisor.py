@@ -12,6 +12,7 @@ import os
 
 KEY = "supervisor_password"
 ADMIN_KEY = "admin_password"
+EXIT_KEY = "exit_password"          # the EXIT button on the top bar (owner, 2026-12-11)
 
 
 def _read(path) -> dict:
