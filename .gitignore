@@ -10,3 +10,4 @@ temp_results.json
 docs/*.pdf
 machine_config.json
 programs/
+machine_mode.json

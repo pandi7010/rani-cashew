@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=GSN Kiosk
+Comment=Only the cashew grader: no desktop, no window switching
+Exec=/home/phoenix/Documents/GSN_V21_ANTIGRAVITY/CNN/kiosk/kiosk_session.sh
+Type=Application
+DesktopNames=GSN-Kiosk

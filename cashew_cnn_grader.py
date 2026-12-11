@@ -2379,6 +2379,11 @@ class App(tk.Tk):
         elif os.environ.get("GSN_WINDOWED"):             # development only: a normal window
             self.geometry("1800x900+10+10")
             self.attributes("-zoomed", True)
+        elif os.environ.get("GSN_KIOSK_SESSION"):
+            # The "GSN Kiosk" login session (kiosk/): no window manager at all, so no -fullscreen: a borderless window of exactly the screen size.
+            self.overrideredirect(True)
+            self.geometry(f"{self.winfo_screenwidth()}x{self.winfo_screenheight()}+0+0")
+            self.after(500, self.focus_force)
         else:
             # KIOSK (owner, 2026-12-11): the whole screen, no title bar, no top bar, no dock. See _kiosk_guard.
             self.attributes("-fullscreen", True)
@@ -2533,7 +2538,7 @@ class App(tk.Tk):
         
         self._update_loop()
         self.protocol("WM_DELETE_WINDOW", self._on_exit)          # the X button / Alt+F4 ask for the exit password like EXIT
-        if not os.environ.get("GSN_UI_OFFSCREEN") and not os.environ.get("GSN_WINDOWED"):
+        if not any(os.environ.get(v) for v in ("GSN_UI_OFFSCREEN", "GSN_WINDOWED", "GSN_KIOSK_SESSION")):
             self.after(1000, self._kiosk_guard)
 
     KIOSK_CHECK_MS = 1000
