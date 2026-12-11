@@ -28,6 +28,9 @@ IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".bmp")
 VIDEO_EXTENSIONS = (".mp4", ".avi", ".mov", ".mkv")
 FRAME_TIMEOUT_S = 2.0       # no good frame for this long -> reconnect
 RETRY_INTERVAL_S = 1.0
+RESET_AFTER_FAILS = 5       # this many failed connection attempts in a row -> software "unplug / replug" of the camera (usb_reset.py)
+RESET_MIN_GAP_S = 60.0      # never reset more often than this
+RESET_SETTLE_S = 4.0        # wait after a reset so the camera can show up on the USB bus again
 SOURCES = ("aravis", "file")
 
 # GenICam pixel format -> how to turn the buffer into BGR. OpenCV names its Bayer codes by the
@@ -475,8 +478,11 @@ class CameraThread(threading.Thread):
     """States: CONNECTING, ONLINE, TEST (file source running), FINISHED (file source ended), RECONNECTING, OFFLINE."""
 
     def __init__(self, output_queue: queue.Queue, stop_event: threading.Event, settings: CameraSettings,
-                 flat_field: Optional[FlatField] = None, backends=None):
+                 flat_field: Optional[FlatField] = None, backends=None, usb_reset=None):
         super().__init__(daemon=True, name="CameraThread")
+        self._usb_reset = usb_reset
+        self._fails, self._last_reset = 0, -1e9
+        self.usb_resets = 0
         self.output_queue = output_queue
         self.stop_event = stop_event
         self.flat_field = flat_field
@@ -535,6 +541,25 @@ class CameraThread(threading.Thread):
             self.last_error = message
         self._publish(("ERROR", message))
 
+    def _maybe_reset_usb(self, source):
+        """Camera does not come back by retrying: do what the owner does by hand (pull the USB cable out and in). Camera thread only."""
+        self._fails += 1
+        now = time.monotonic()
+        if source != "aravis" or self._fails < RESET_AFTER_FAILS or now - self._last_reset < RESET_MIN_GAP_S:
+            return
+        self._fails, self._last_reset = 0, now
+        try:
+            reset = self._usb_reset
+            if reset is None:
+                import usb_reset
+                reset = usb_reset.reset_camera
+            count, text = reset()
+        except Exception as exc:
+            count, text = 0, f"failed: {exc}"
+        self.usb_resets += 1 if count else 0
+        log.warning("[CAM] No connection after %d tries: USB reset of the camera: %s", RESET_AFTER_FAILS, text)
+        self._wait(RESET_SETTLE_S)
+
     def _wait(self, seconds):
         end = time.monotonic() + seconds
         while time.monotonic() < end and not self.stop_event.is_set() and not self._restart.is_set():
@@ -553,9 +578,11 @@ class CameraThread(threading.Thread):
                 self._capture(backend, settings)
             except CameraError as exc:
                 self._fail(str(exc))
+                self._maybe_reset_usb(settings.source)
             except Exception as exc:
                 log.exception("[CAM] Capture failed")
                 self._fail(f"Camera error: {exc}")
+                self._maybe_reset_usb(settings.source)
             finally:
                 try:
                     backend.close()
@@ -588,11 +615,13 @@ class CameraThread(threading.Thread):
                     self.reconnect_count += 1 if self._was_online else 0
                     self._fail("Camera connection lost. Reconnecting..." if backend.lost
                                else "Camera stopped sending frames. Reconnecting...")
+                    self._maybe_reset_usb(settings.source)
                     return
                 continue
             last_good = now
             if not self.is_connected:
                 self.is_connected, self.state, self.last_error, self._was_online = True, online_state, "", True
+                self._fails = 0
                 log.info("[CAM] Source is %s.", online_state)
             frames += 1
             if now - window_start >= 1.0:

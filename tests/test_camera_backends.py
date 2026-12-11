@@ -251,3 +251,75 @@ class CameraThreadTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UsbResetTest(unittest.TestCase):
+    """The camera does not come back by retrying -> the thread does a software unplug / replug, then connects."""
+
+    def setUp(self):
+        self._real = (cb.FRAME_TIMEOUT_S, cb.RETRY_INTERVAL_S, cb.RESET_AFTER_FAILS, cb.RESET_MIN_GAP_S, cb.RESET_SETTLE_S)
+        cb.FRAME_TIMEOUT_S, cb.RETRY_INTERVAL_S, cb.RESET_AFTER_FAILS, cb.RESET_MIN_GAP_S, cb.RESET_SETTLE_S = 0.3, 0.05, 3, 0.5, 0.05
+        FakeCamera.plugged, FakeCamera.opens, FakeCamera.live_settings = False, 0, []
+        self.stop, self.q, self.resets = threading.Event(), queue.Queue(maxsize=2), []
+
+    def tearDown(self):
+        self.stop.set()
+        self.thread.join(timeout=3)
+        (cb.FRAME_TIMEOUT_S, cb.RETRY_INTERVAL_S, cb.RESET_AFTER_FAILS, cb.RESET_MIN_GAP_S, cb.RESET_SETTLE_S) = self._real
+
+    def _start(self, reset):
+        self.thread = CameraThread(self.q, self.stop, CameraSettings(), backends={"aravis": FakeCamera, "file": FileBackend}, usb_reset=reset)
+        self.thread.start()
+
+    def test_reset_after_repeated_failures_brings_the_camera_back(self):
+        def reset():
+            self.resets.append(time.monotonic())
+            FakeCamera.plugged = True
+            return 1, "fake reset"
+        self._start(reset)
+        self.assertTrue(wait_for(lambda: self.thread.state == "ONLINE" and self.thread.is_connected))
+        self.assertEqual(len(self.resets), 1)
+        self.assertEqual(self.thread.usb_resets, 1)
+
+    def test_no_reset_before_the_limit_and_not_too_often(self):
+        def reset():
+            self.resets.append(time.monotonic())
+            return 0, "nothing to reset"
+        self._start(reset)
+        self.assertTrue(wait_for(lambda: len(self.resets) >= 2, timeout=5))
+        self.assertGreaterEqual(self.resets[1] - self.resets[0], cb.RESET_MIN_GAP_S - 0.05)
+        self.assertGreaterEqual(FakeCamera.opens, 2 * cb.RESET_AFTER_FAILS - 1)
+
+    def test_a_crashing_reset_does_not_stop_the_camera_thread(self):
+        def reset():
+            raise RuntimeError("boom")
+        self._start(reset)
+        self.assertTrue(wait_for(lambda: FakeCamera.opens > 2 * cb.RESET_AFTER_FAILS))
+        self.assertTrue(self.thread.is_alive())
+
+    def test_no_reset_for_a_test_file_source(self):
+        self._start(lambda: self.resets.append(1) or (1, ""))
+        self.thread.apply_settings(CameraSettings(source="file", test_path="/nonexistent"))
+        time.sleep(1.0)
+        self.assertEqual(self.resets, [])
+
+
+class UsbFinderTest(unittest.TestCase):
+    def test_finds_only_usb3_vision_interfaces_and_resets_them(self):
+        import usb_reset
+        with tempfile.TemporaryDirectory() as d:
+            def put(path, **files):
+                os.makedirs(os.path.join(d, path), exist_ok=True)
+                for k, v in files.items():
+                    open(os.path.join(d, path, k), "w").write(v)
+            put("2-4", busnum="2\n", devnum="5\n")
+            put("2-4:1.0", bInterfaceClass="ef\n", bInterfaceSubClass="05\n")
+            put("2-4:1.1", bInterfaceClass="ef\n", bInterfaceSubClass="05\n")
+            put("1-2", busnum="1\n", devnum="2\n")
+            put("1-2:1.0", bInterfaceClass="03\n", bInterfaceSubClass="01\n")
+            self.assertEqual(usb_reset.find_u3v_devices(d), [("2-4", "/dev/bus/usb/002/005")])
+            calls = []
+            count, text = usb_reset.reset_camera(d, ioctl=lambda fd, code, arg: calls.append(code))
+            self.assertEqual(count, 0)                    # /dev/bus/usb/002/005 does not exist here: reported, not raised
+            self.assertIn("2-4", text)
+            self.assertEqual(usb_reset.reset_camera(os.path.join(d, "empty"), ioctl=None)[0], 0)

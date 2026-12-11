@@ -4,6 +4,21 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-11 (42): camera: automatic USB reset when reconnecting does not work
+
+**Already there (unchanged):** `CameraThread` retries every 1 s and reopens the camera when frames stop for 2 s.
+**What the logs showed:** after "Failed to bootstrap USB" / "No camera found" the camera stayed away for minutes (12-10: 22:27 to 22:45) until
+it was replugged by hand. **Added:** after 5 failed connection attempts in a row (open failed or no frames) the camera thread does a software
+unplug / replug (`usb_reset.py`: USBDEVFS_RESET on the USB3 Vision device, found by interface class, nothing hard-coded), waits 4 s, and tries again.
+At most one reset per 60 s; only for the real camera, never for the test-file source; a crash in the reset is caught. Only the camera
+thread does this, so the grading thread, PLC and valves are not touched; while there is no picture the grader gets the same "ERROR" items as before.
+The three numbers are `RESET_AFTER_FAILS`, `RESET_MIN_GAP_S`, `RESET_SETTLE_S` in `camera_backends.py` (my choice; tell me if you want others).
+Tests 312 OK (5 new, fake camera and fake USB tree). **Not tested:** a real reset (the camera is in use by the running grader, so I did not
+reset it) and a real unplugged cable. Does not help if the camera has no USB power at all (it is then not on the bus: the log says so).
+A slow `open()` (40 s seen in the log) is not changed. Takes effect when the program is restarted.
+
+---
+
 ## 2026-12-11 (41): saving stops when the disk is nearly full
 
 Owner: when the disk is almost full, every picture capture must stop and the software must keep working as before.
