@@ -829,3 +829,43 @@ list old -> new). The grading loop reads `size_config`, `grading` and the mappin
 - Q5. Should the SAVE buttons stay (as a manual "save now") or disappear?
 
 **Not testable without the machine:** the effect on real valves and timing while values change under load.
+
+---
+
+## 15. Machine start sequence: MANUAL / AUTO for 2 conveyor motors and 3 feeders (PROPOSAL, 2026-12-11: not built, waiting for approval)
+
+**Owner's wish:** a MANUAL / AUTO toggle. Devices: conveyor motor 1, conveyor motor 2, feeder 1, feeder 2, feeder 3.
+- **AUTO:** press the start button -> they switch ON one by one with a delay: motor 1 -> motor 2 -> feeder 1 -> feeder 2 -> feeder 3.
+  If anything between motor 1 and feeder 3 does not work, feeder 3 must NOT switch on (the same for every later device).
+- **MANUAL:** every device has its own ON / OFF button; any can be switched by hand.
+- **Now only the UI.** The PLC integration code and the pins come later from the owner.
+
+**Today:** START / STOP on Home only sets grading RUNNING / STOPPED (`_on_start_stop`); it drives no motor or feeder. M140 (conveyor) and
+M141 (feeder) are protected addresses in `relay_output.py` / `plc_mapping.py`; no code writes them and none will in this step.
+
+**Proposed build (one commit each, tests after each):**
+1. `machine_sequence.py` (no tkinter, no PLC): the five devices, MANUAL / AUTO mode, and the sequence logic as a small state machine.
+   Each device has a state: OFF, STARTING, ON, FAULT. A device goes ON only if the one before it is ON and its **feedback check** says OK.
+   If a check fails (or times out), the sequence STOPS there: the later devices stay OFF, the failed one shows FAULT with the reason, and
+   the screen says "Sequence stopped at <device>: <reason>". The devices that are already ON stay ON (proposal; see Q4).
+   The hardware is behind one interface `MachineIO` with two methods per device (`switch(device, on)` and `feedback_ok(device)`).
+   For now only a **FAKE** `MachineIO` exists (simulated, for the UI and the tests). Nothing writes to the real PLC.
+2. UI: a MACHINE card on Home (next to START / STOP): toggle MANUAL | AUTO; five rows (name, state lamp, ON / OFF button in MANUAL);
+   AUTO shows a button "START MACHINE" / "STOP MACHINE" and the step list with the current step lit. The mode and the delays are saved.
+3. Self-test (fake IO): AUTO runs in order with the delays; a faked failure at feeder 1 -> feeder 2 and feeder 3 stay OFF, the message names
+   feeder 1; MANUAL switches each device alone; stopping works in any state.
+4. Later (owner gives the integration code and pins): a real `MachineIO` for the PLC, written through its own safe path; then we decide
+   if the protected M140 / M141 rules change. **Not part of this step.**
+
+**Questions for the owner (no guessing; machine values are yours):**
+- Q1. Is "START MACHINE" a NEW button for the motors and feeders, separate from the grading START / STOP (proposal: yes, separate; grading START
+  stays as it is and never starts a motor)? Or should the one START button do both?
+- Q2. The delays between the steps: one value for all, or one per step? What numbers? (UI default placeholder 3 s; you change it.)
+- Q3. "If it does not work": what tells us a device works? A feedback signal from the PLC (a "running" input per device), or a timeout without
+  a fault input? (UI shows a field "feedback input" per device; the real signal comes with your integration code.)
+- Q4. When a step fails: leave the earlier devices running (proposal), or switch them all OFF again?
+- Q5. STOP MACHINE in AUTO: all OFF at once, or in the reverse order (feeder 3 first ... motor 1 last)? Same delay?
+- Q6. In MANUAL mode, should the program refuse to switch a feeder ON while no conveyor motor is ON (proposal: warn only)?
+- Q7. Should grading START be blocked until the machine sequence is complete (AUTO mode)?
+
+**Not testable without the machine:** real motors, feeders, feedback signals and timing.
