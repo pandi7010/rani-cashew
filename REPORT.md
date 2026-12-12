@@ -4,6 +4,17 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-12 (46): NeuraControl website fixed locally (not deployed)
+
+Repository cloned to `/home/phoenix/Documents/neuracontrol`, branch `grader-integration-fixes`, **not pushed**. Fixed: (45) items 1-6 except the UTC
+day, plus: reports and dashboard read at most 1000 uploads (one machine sends 1440 a day); a late upload after an outage overwrote the machine status.
+Admin side now: closed in production unless `ADMIN_ALLOWED_IPS` is set. Grades: the grader sends `grade_categories`, the site creates missing ones.
+Tested: type check, lint, build, end-to-end with the local database and simulated machines. **Not tested:** the SQL migration and Supabase paging
+(no Postgres here), the pages by eye, Render. To deploy: (1) run `supabase/migrations/002_...sql` in Supabase, (2) set `ADMIN_ALLOWED_IPS` in
+Render, (3) merge to main and push. API: README of that repository.
+
+---
+
 ## 2026-12-12 (45): NeuraControl website checked (nothing built in the grader yet)
 
 Site: https://neuracontrol.onrender.com/ (Next.js + Supabase). Its source code is **not on this PC**, so this is from outside: pages, scripts, API calls.
