@@ -869,3 +869,56 @@ M141 (feeder) are protected addresses in `relay_output.py` / `plc_mapping.py`; n
 - Q7. Should grading START be blocked until the machine sequence is complete (AUTO mode)?
 
 **Not testable without the machine:** real motors, feeders, feedback signals and timing.
+
+## 16. NeuraControl cloud reporting (PROPOSAL, 2026-12-12: not built, waiting for approval)
+
+**Owner's wish:** send production reports, heartbeats and machine status to NeuraControl (`POST /api/v1/telemetry` every 60 s,
+`POST /api/v1/heartbeat` every 20 s), keep records while the internet is down, never affect grading.
+
+### What the program has today
+- One row per cashew goes to `CashewLog` (`cashew_log.py`), which already has its own writer thread. `result` = GOOD, UNDEFINED,
+  REJECTION, DOUBLE KERNEL, a defect class name, LOST, or MERGED / NOISE / BACKGROUND (not cashews); `grade` = size grade of GOOD.
+- Decisions are made only while RUNNING.
+- **No measured weight** (no scale): only the setting AVG CASHEW WEIGHT (g).
+- Software version = git commit; model version = active CNN file and YOLO file; FPS = camera fps and AI fps.
+- The machine uses the Inovance PLC (Modbus TCP). There is no ESP32 in this program.
+
+### Rule: grading is not affected
+- Counts are read **inside the CashewLog writer thread** (an optional listener), so the grading thread gets no new code at all.
+- Phase, fps, camera and PLC state are only read. The cloud code never writes to `shared_state`, the PLC or the settings.
+- Network work runs in its own threads with timeouts. Every error is caught; a cloud failure only turns the lamp red.
+- Cloud Reporting is OFF until the owner enables it; OFF = no threads send anything.
+
+### Files
+New: `neuracontrol/` (`configuration.py`, `collector.py`, `offline_queue.py`, `cloud_client.py`, `worker.py`), `neuracontrol_ui.py`,
+`tests/test_neuracontrol.py`, `tools/fake_neuracontrol_server.py`.
+Changed: `cashew_log.py` (listener), `cashew_cnn_grader.py` (start / stop, card, lamp), `app_paths.py`, `.gitignore`.
+
+### Design
+- **Settings:** card on the Network page: URL (https only), Machine ID, API Key (shown masked), SAVE, TEST CONNECTION, ENABLE, DISABLE.
+  Stored in `~/.config/gsn_v21/neuracontrol.json`, file mode 600, outside git. The key is never logged. Certificates are checked,
+  redirects are not followed. Changing them asks the admin password.
+- **Counts:** per interval (not lifetime), so RESET COUNTERS changes nothing. `grade_counts` = GOOD split by size grade, everything
+  else by its result name; names come from the rows, none are written in the code. total = good + undefined + rejected always.
+- **Time:** running / idle / downtime seconds from a monotonic clock. Never from PC uptime or program start.
+- **Queue:** SQLite. Each closed interval gets one `event_id`, kept for every retry; deleted only after a 2xx answer. The open interval
+  is saved every 5 s (a power cut loses at most 5 s of counts). Retry 5 s doubling to 5 min; backlog is sent oldest first.
+  A wrong key keeps all records. A record the server refuses as invalid is set aside (not deleted) so it does not block the rest.
+- **Lamp (top bar):** green = the server answered recently, yellow = uploading / reconnecting, red = failed. The card shows last upload,
+  last heartbeat, pending records, enabled / disabled. A saved key alone never shows green.
+- A closed program sends nothing; the website then shows the machine offline.
+
+### Questions for the owner (proposal in brackets)
+1. **Categories** [good = GOOD (with PASS); rejected = REJECTION, DOUBLE, defect classes; undefined = UNDEFINED + LOST].
+   Note: while SIZE GRADES READY is off, good cashews are counted by the program as UNDEFINED, and are reported that way.
+2. **Weight:** send count x AVG CASHEW WEIGHT marked `"weight_source": "estimated"`, or send null? You asked for no estimates [null].
+3. **Status / time:** [running = RUNNING with camera connected; downtime = RUNNING but camera or model missing; idle = STOPPED;
+   status Error = downtime, Running, Stopped]. When should the website show "Idle" instead of "Stopped" or "Running"?
+4. **Server:** does it exist? Needed: how the API key is sent (e.g. `Authorization: Bearer`), the address for Test Connection, what a
+   success answer looks like, and that it ignores a repeated `event_id` (without this a lost answer can count an interval twice).
+
+### Steps (one commit each, tests after each)
+1. Collector and queue, with tests. 2. Client, worker, fake server: offline, reconnect, duplicates, restart tests.
+3. Network card and lamp, screenshot check, `ui_selftest.py`. 4. Frame rate with reporting off and on, `REPORT.md`, setup instructions.
+
+**Not testable here:** the real server, the real machine, a long outage in production.
