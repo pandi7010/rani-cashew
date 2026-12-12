@@ -922,3 +922,8 @@ Changed: `cashew_log.py` (listener), `cashew_cnn_grader.py` (start / stop, card,
 3. Network card and lamp, screenshot check, `ui_selftest.py`. 4. Frame rate with reporting off and on, `REPORT.md`, setup instructions.
 
 **Not testable here:** the real server, the real machine, a long outage in production.
+
+### 16a. Owner's answers (2026-12-12)
+Good = GOOD, PASS; rejected = REJECTION, DOUBLE, all defect classes; undefined = UNDEFINED, LOST. Weight = null, never estimated.
+Running / Idle (no cashew for 30 s, configurable) / Stopped / Error; Offline = no heartbeat for 90 s (server). Order: website first, then the
+Python module, then one real machine. The actual API is in REPORT.md (45).

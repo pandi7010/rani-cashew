@@ -4,6 +4,38 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-12 (45): NeuraControl website checked (nothing built in the grader yet)
+
+Site: https://neuracontrol.onrender.com/ (Next.js + Supabase). Its source code is **not on this PC**, so this is from outside: pages, scripts, API calls.
+Test machines `ZZ-TEST-SIM-A/B` were registered, sent simulated data and were deleted again (site afterwards: 0 machines, 0 counts, grade list unchanged).
+
+### Problems to fix on the website (need its source)
+1. **SECURITY: the admin side is open to the whole internet.** Without any login I could list, register and delete machines through `/api/machines`.
+   Pages also offer key regenerate / revoke, grade and threshold changes (seen in the scripts, not tried). The "Private Admin Gateway" badge protects nothing.
+2. **SECURITY: the public database key** (in the page scripts) reads `machines`, `machine_heartbeats` (has `ip_address`, `payload`) and `system_settings`.
+   RLS should not allow this. Other tables, and writing with that key, were not checked.
+3. **Weight `null` is rejected** (400: "expected number"). Needed: accept null, store null, show N/A on dashboard, reports, exports.
+4. New machine's configuration gives `https://localhost:10000/...` instead of the public address.
+5. A machine that never connected shows 7.26 h downtime for today.
+6. "Today" is the UTC day (India: starts 05:30).
+
+### Works (tested)
+Registration (key shown once), Bearer key required (401), other machine's ID refused (403), deleted machine's key refused (401), heartbeat,
+telemetry, duplicate `event_id` refused (409), count sum check, 3-day-old timestamp accepted, dashboard totals, CSV / Excel / PDF downloads answer
+(only the CSV was opened, not checked with data). Not tested: the 90 s offline change over time, regenerate / revoke.
+
+### Actual API (the grader must follow this)
+`POST /api/v1/heartbeat`, header `Authorization: Bearer <key>` (or `x-api-key`): `machine_id`, `timestamp`, **`operating_status`**
+(running | idle | stopped | warning | error), `software_version`, `ai_model_version`, `fps`. 200 = ok. Offline is decided by the server (90 s).
+`POST /api/v1/telemetry`: `machine_id`, `event_id`, `timestamp`, `interval_seconds`, `running_seconds`, `total_detected`, `good_count`,
+`undefined_count`, `rejected_count`, `grade_counts`, `good_weight_kg`, `undefined_weight_kg`, `rejected_weight_kg`, `total_weight_kg`
+(idle / downtime seconds were sent too; whether they are stored is not verified). 201 = stored; **409 `DUPLICATE_EVENT_ID` = already stored**
+(delete from the queue); 403 wrong machine; 400 `COUNT_SUM_MISMATCH` / `GRADE_COUNT_MISMATCH` / `UNKNOWN_GRADE_CODE`.
+Every name in `grade_counts` must exist in the website's Grade Definitions, and the good grades must add up to `good_count`.
+Today it has only W180 W210 W240 W320 W450 SW240 SPLITS LWP SWP BB (all "good"): **the grader's own grades and defect classes must be added there.**
+
+---
+
 ## 2026-12-11 (44): exit password and kiosk (full screen, shortcut lock, "GSN Kiosk" login session)
 
 Written on 2026-12-12 from the commits `00ac01a`, `d3ee9f8`, `34a9834`.
