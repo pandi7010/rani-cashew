@@ -4,6 +4,21 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-11 (44): exit password and kiosk (full screen, shortcut lock, "GSN Kiosk" login session)
+
+Written on 2026-12-12 from the commits `00ac01a`, `d3ee9f8`, `34a9834`.
+- **EXIT**, the X button and Alt+F4 ask the exit password (first use: it is set then; only a salted hash is stored).
+- **Full screen only**; once a second the program is brought back if it was minimised, lost full screen or lost focus.
+  Development: `GSN_WINDOWED=1 python3 cashew_cnn_grader.py` gives a normal window.
+- **Shortcut lock** (`kiosk/lock_shortcuts.py lock | unlock | status`): clears Alt+Tab, Super, workspaces, Ctrl+Alt+T and the other GNOME shortcuts.
+  **On 2026-12-12 it is LOCKED on this PC**, also outside the grader. Undo: `python3 kiosk/lock_shortcuts.py unlock`. Ctrl+Alt+F1-F6 still work.
+- **"GSN Kiosk" login session** (no desktop, only the grader): files in `kiosk/`, **not installed**. Install:
+  `sudo kiosk/install_kiosk_session.sh [--default] [--autologin]`, remove: `sudo kiosk/uninstall_kiosk_session.sh`.
+  With `--autologin`, anyone at the keyboard gets the kiosk without a password.
+Not tested: the real login session and the kiosk on the machine. Unit tests OK on 2026-12-12.
+
+---
+
 ## 2026-12-11 (43): MACHINE card, MANUAL / AUTO for 2 motors + 3 feeders (PLAN section 15, UI only, simulated)
 
 Owner's answers used: the **existing START / STOP button** is the only button; devices follow it. **AUTO:** START -> grading RUNNING as always, and in
