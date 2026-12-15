@@ -187,7 +187,7 @@ class ImageRelayOutput(RelayOutput):
         by_address = {}
         for relay, state in bits.items():
             address = self.address_of(relay)
-            if address is not None:
+            if address is not None and address not in self.reserved_addresses:      # lent to machine_outputs.py: never in a frame
                 by_address[address] = by_address.get(address, False) or bool(state)
         runs = []
         for address in sorted(by_address):
@@ -214,7 +214,7 @@ class ImageRelayOutput(RelayOutput):
                             return self._write_frames(bits)
                         return False
                 return True
-            changed = [r for r in bits if self._last_sent is None or self._last_sent.get(r) != bits[r] or bits[r]]
+            changed = [r for r in bits if self.address_of(r) not in self.reserved_addresses and self._last_sent is None or self._last_sent.get(r) != bits[r] or bits[r]]
             return all(plc._write_relay(r, bits[r]) for r in changed)          # fallback: only the sender thread, only changed / ON bits
         except Exception:
             log.exception("PLC write failed")

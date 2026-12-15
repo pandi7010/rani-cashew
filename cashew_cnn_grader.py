@@ -51,6 +51,7 @@ import ejector_check_ui
 import production_capture
 import undefined_capture
 import disk_guard
+import machine_outputs
 import machine_ui
 import detect_capture
 import colour_size
@@ -2514,6 +2515,8 @@ class App(tk.Tk):
         log.info("Ejector output engine: %s%s", getattr(self.relay_output, "ENGINE", "legacy"),
                  f" (keep-alive {self.shared_state.relay_keepalive_ms} ms)" if self.shared_state.relay_engine != "legacy" else "")
         self.relay_output.manual_log_dir = app_paths.LOGS_DIR     # every manual fire is logged
+        # Motors / feeders on borrowed ejector coils (machine_outputs.py, temporary): opens with everything unswitched, never starts by itself.
+        self.machine_outputs = machine_outputs.MachineOutputs(self.controller, self.relay_output)
         # Automatic ejector check (tool window): only through relay_output, only when STOPPED with the conveyor OFF.
         self.ejector_check = ejector_check.EjectorCheck(self.relay_output, log_dir=app_paths.LOGS_DIR, safe_to_run=self._ejector_check_blocked)
         self.processing_thread = ProcessingThread(
@@ -7964,6 +7967,8 @@ except Exception as e:
             self.processing_thread.capture.stop()
             self.processing_thread.undefined_capture.stop()
             self.processing_thread.detect_capture.stop()
+        if hasattr(self, 'machine_outputs'):
+            self.machine_outputs.stop()
         if hasattr(self, 'relay_output'):
             self.relay_output.cancel_pending()
             self.relay_output.stop()

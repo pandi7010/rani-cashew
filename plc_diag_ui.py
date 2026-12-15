@@ -4,9 +4,11 @@ Connection, counters since program start, the ejector -> M coil table with a pul
 MAPPING (supervisor password, logs/mapping_changes.log), SEQUENCE ALL, FIRE ALL, ejector check, ALL RELAYS OFF NOW.
 Every button writes to the real PLC through relay_output: only while STOPPED, relays 1-40, never M140 / M141.
 """
+import time
 import tkinter as tk
 from tkinter import messagebox
 
+import machine_outputs
 import plc_mapping
 import relay_output as ro
 import ui_theme as ui
@@ -30,7 +32,7 @@ class PlcDiagnostics(tk.Toplevel):
             self.overrideredirect(True)
             self.geometry(f"1240x1000+{app.winfo_screenwidth() + 4200}+0")
         else:
-            self.geometry("1240x1000")
+            self.geometry(f"1240x{min(1200, max(800, app.winfo_screenheight() - 60))}")
         self.title("PLC diagnostics")
         self.transient(app)
         F = ui.FONT
@@ -60,6 +62,11 @@ class PlcDiagnostics(tk.Toplevel):
         self.pill_plc.pack(side=tk.LEFT)
         self.lbl_conn = tk.Label(body, text="", font=(F, ui.F_BODY), fg=ui.TEXT, bg=ui.PANEL)
         self.lbl_conn.pack(side=tk.LEFT, padx=16)
+
+        # ── machine outputs (temporary: motors and feeders on ejector coils) ──
+        self.mo = getattr(app, "machine_outputs", None)
+        if self.mo is not None:
+            self._build_machine_outputs(card)
 
         # ── counters ──
         body, top = card("DIAGNOSTIC COUNTERS", "since program start")
@@ -126,6 +133,117 @@ class PlcDiagnostics(tk.Toplevel):
         ui.FlatButton(buttons, "VENDOR TOOL ...", command=app._open_plc_vendor_tool, kind="muted", height=40, width=170).pack(side=tk.RIGHT, padx=8)
         self._mapping_edited()
         self._tick()
+
+    # ------------------------------------------------------------------ machine outputs (machine_outputs.py)
+    def _build_machine_outputs(self, card):
+        F, mo = ui.FONT, self.mo
+        body, top = card("MACHINE OUTPUTS", "temporary: motors and feeders on ejector coils; every button writes to the real PLC")
+        self.btn_mo_enable = ui.FlatButton(top, "", command=self._mo_toggle_enabled, height=28, width=250)
+        self.btn_mo_enable.pack(side=tk.RIGHT)
+        self.mo_rows, self.mo_vars = {}, {}
+        grid = tk.Frame(body, bg=ui.PANEL)
+        grid.pack(side=tk.LEFT, fill=tk.X)
+        for i, device in enumerate(machine_outputs.DEVICES):
+            lamp = tk.Label(grid, text="●", font=(F, -14), fg=ui.BORDER, bg=ui.PANEL)
+            lamp.grid(row=i, column=0, padx=(0, 6), pady=2)
+            tk.Label(grid, text=device, font=(F, ui.F_BODY, "bold"), fg=ui.TEXT, bg=ui.PANEL, width=9, anchor="w").grid(row=i, column=1, sticky="w")
+            tk.Label(grid, text="M", font=(F, ui.F_SMALL), fg=ui.MUTED, bg=ui.PANEL).grid(row=i, column=2)
+            var = tk.StringVar(value=str(mo.address(device)))
+            entry = tk.Entry(grid, textvariable=var, width=5, bg=ui.FIELD, fg=ui.TEXT, insertbackground=ui.TEXT, bd=0, justify="center",
+                             font=(F, ui.F_BODY), highlightthickness=1, highlightbackground=ui.BORDER)
+            entry.grid(row=i, column=3, padx=(2, 8), ipady=1)
+            var.trace_add("write", lambda *_: self._mo_addresses_edited())
+            btn = ui.FlatButton(grid, "ON", command=lambda d=device: self._mo_switch(d), height=26, width=76)
+            btn.grid(row=i, column=4, padx=4)
+            state = tk.Label(grid, text="", font=(F, -12), fg=ui.MUTED, bg=ui.PANEL, width=22, anchor="w")
+            state.grid(row=i, column=5, sticky="w", padx=6)
+            self.mo_rows[device] = {"lamp": lamp, "btn": btn, "state": state, "entry": entry}
+            self.mo_vars[device] = var
+        side = tk.Frame(body, bg=ui.PANEL)
+        side.pack(side=tk.RIGHT, anchor="n", padx=(20, 0))
+        self.btn_sys_on = ui.FlatButton(side, "SYSTEM ON", command=self._mo_system_on, kind="primary", height=40, width=210)
+        self.btn_sys_on.pack(pady=(0, 6))
+        self.btn_sys_off = ui.FlatButton(side, "SYSTEM OFF", command=self._mo_system_off, kind="danger", height=40, width=210)
+        self.btn_sys_off.pack()
+        self.btn_mo_addr = ui.FlatButton(side, "SAVE ADDRESSES", command=self._mo_save_addresses, kind="muted", height=30, width=210)
+        self.btn_mo_addr.pack(pady=(6, 0))
+        self.lbl_mo = tk.Label(self, text="", font=(F, ui.F_SMALL, "bold"), fg=ui.MUTED, bg=ui.BG, anchor="w", justify="left", wraplength=1200)
+        self.lbl_mo.pack(fill=tk.X, padx=18, pady=(4, 0))
+        self._mo_plc_state = {}
+        self._mo_last_read = 0.0
+
+    def _mo_say(self, text, colour=None):
+        self.lbl_mo.config(text=text, fg=colour or ui.MUTED)
+
+    def _mo_toggle_enabled(self):
+        mo = self.mo
+        if not mo.enabled and not messagebox.askyesno(
+                "Machine outputs", "Make sure nobody is at the motors, feeders and nozzles.\n\nThe coils M117-M119 and M127-M129 stop being ejectors: "
+                "grading and the ejector tests will not fire them, and the buttons here switch REAL motors and feeders.\n\nSwitch MACHINE OUTPUTS on?"):
+            return
+        reason = mo.set_enabled(not mo.enabled)
+        self._mo_say(reason or ("MACHINE OUTPUTS ON: the coils are motors / feeders now, all written OFF." if mo.enabled else
+                                "MACHINE OUTPUTS OFF: all devices written OFF, the coils are ejectors again."), ui.BAD if reason else ui.GOOD)
+
+    def _mo_switch(self, device):
+        reason = self.mo.switch(device, not self.mo.on[device])
+        self._mo_say(reason or f"{device} {'ON' if self.mo.on[device] else 'OFF'}.", ui.BAD if reason else ui.GOOD)
+
+    def _mo_system_on(self):
+        if not messagebox.askyesno("SYSTEM ON", "Make sure nobody is at the motors and feeders.\n\nMotors start now, the feeders follow one by one "
+                                   f"({self.mo.cfg['motor_to_feeder_s']:g} s, then every {self.mo.cfg['feeder_gap_s']:g} s).\n\nStart?"):
+            return
+        reason = self.mo.system_on()
+        self._mo_say(reason or "SYSTEM ON started.", ui.BAD if reason else ui.GOOD)
+
+    def _mo_system_off(self):
+        reason = self.mo.system_off()
+        self._mo_say(reason or "SYSTEM OFF: all five devices written OFF.", ui.BAD if reason else ui.GOOD)
+
+    def _mo_typed(self):
+        return {d: (int(v.get()) if v.get().strip().isdigit() else v.get().strip()) for d, v in self.mo_vars.items()}
+
+    def _mo_addresses_edited(self):
+        typed, mo = self._mo_typed(), self.mo
+        changed = typed != {d: mo.address(d) for d in machine_outputs.DEVICES}
+        problems = machine_outputs.address_problems(typed) if changed else []
+        self.btn_mo_addr.set_enabled(changed and not problems and not mo.enabled)
+        for d, row in self.mo_rows.items():
+            row["entry"].config(fg=ui.WARN if typed[d] != mo.address(d) else ui.TEXT)
+        if problems:
+            self._mo_say("Addresses: " + "; ".join(problems), ui.BAD)
+
+    def _mo_save_addresses(self):
+        typed = self._mo_typed()
+        if not self.app._ask_supervisor_password("Save machine output addresses"):
+            return
+        reason = self.mo.set_addresses(typed)
+        self._mo_say(reason or "Addresses saved.", ui.BAD if reason else ui.GOOD)
+        self._mo_addresses_edited()
+
+    def _mo_refresh(self):
+        mo, online = self.mo, self.out.is_connected()
+        if online and mo.enabled and self.app.shared_state.phase != "RUNNING" and time.monotonic() - self._mo_last_read >= 1.0:
+            self._mo_last_read = time.monotonic()            # read-back only while STOPPED: a read never delays a valve
+            self._mo_plc_state = {d: mo.read(d) for d in machine_outputs.DEVICES}
+        running, seq = mo.sequence_status()
+        self.btn_mo_enable.set_text("MACHINE OUTPUTS: ON  (click = OFF)" if mo.enabled else "MACHINE OUTPUTS: OFF  (click = ON)")
+        self.btn_mo_enable.set_kind("primary" if mo.enabled else "outline")
+        self.btn_mo_enable.set_enabled(not running)
+        for d, row in self.mo_rows.items():
+            seen = self._mo_plc_state.get(d) if mo.enabled else None
+            row["lamp"].config(fg=ui.GOOD if mo.on[d] else ui.BORDER)
+            row["btn"].set_text("OFF" if mo.on[d] else "ON")
+            row["btn"].set_enabled(mo.enabled and online)
+            row["entry"].config(state="disabled" if mo.enabled else "normal")
+            note = "ON (sent)" if mo.on[d] else "OFF"
+            if mo.enabled and d in self._mo_plc_state:
+                note += "  /  PLC reads " + ("?" if seen is None else ("ON" if seen else "OFF"))
+            row["state"].config(text=note if mo.enabled else "coil is an ejector", fg=ui.GOOD if mo.on[d] else ui.MUTED)
+        self.btn_sys_on.set_enabled(mo.enabled and online and not running)
+        self.btn_sys_off.set_enabled(mo.enabled)
+        if seq:
+            self._mo_say(seq, ui.WARN)
 
     # ------------------------------------------------------------------ mapping
     def table(self):
@@ -240,4 +358,6 @@ class PlcDiagnostics(tk.Toplevel):
             if key == "cancelled":
                 bad = False
             self.tiles[key].config(text=str(value), fg=ui.BAD if bad else ui.GOOD)
+        if self.mo is not None:
+            self._mo_refresh()
         self.after(300, self._tick)

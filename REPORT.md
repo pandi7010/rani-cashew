@@ -4,6 +4,22 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-15 (47): MACHINE OUTPUTS on the PLC diagnostics page (motors / feeders on borrowed ejector coils)
+
+New `machine_outputs.py`, card on PLC DIAGNOSTICS, switch **MACHINE OUTPUTS** (default OFF, saved in `machine_outputs.json`). While ON, the coils
+of Motor 1, Motor 2, Feeder 1-3 are reserved: ejector pulses to them are REFUSED, the image engine leaves them out of its frames, ALL RELAYS OFF
+skips them. Switching OFF writes all devices OFF and gives the coils back to the ejectors (the ejector mapping itself is never edited).
+Device button = latch (coil ON until OFF, written again every 0.12 s). SYSTEM ON: motors now, Feeder 1 after 10 s, Feeder 2 +5 s, Feeder 3 +5 s;
+SYSTEM OFF = all five OFF at once. Every switch is in `logs/manual_fire_*.csv`. Exit switches them OFF.
+**Assumed, owner please confirm (not answered):** coils Motor 1 = M117, Motor 2 = M118, Feeder 1 = M119, Feeder 2 = M127, Feeder 3 = M128 (M129 free;
+editable in the card, only M117-119 / M127-129 allowed); "5 s" is between each feeder; SYSTEM OFF is all at once; buttons work also while RUNNING
+(they are not ejectors); "nobody at the machine" question before SYSTEM ON and before enabling.
+Tested: 10 new unit tests + full suite (332 OK), offscreen self-test with fake PLC, page photographed. **Not tested:** the real PLC (does it keep a
+latched coil, is the 0.12 s rewrite needed), real motors / feeders. While a device is ON and the grader RUNS, the rewrites share the Modbus lock
+with the valve frames (about 8 small writes a second): watch the fire timing log on the machine.
+
+---
+
 ## 2026-12-12 (46): NeuraControl website fixed locally (not deployed)
 
 Repository cloned to `/home/phoenix/Documents/neuracontrol`, branch `grader-integration-fixes`, **not pushed**. Fixed: (45) items 1-6 except the UTC

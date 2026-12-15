@@ -62,6 +62,7 @@ class RelayOutput:
         self.not_sent = {PLC_OFFLINE: 0, REFUSED: 0, WRITE_FAIL: 0, READBACK_FAIL: 0, NOT_RUNNING: 0, NOT_STOPPED: 0, CANCELLED: 0}
         self.events = deque(maxlen=500)     # (time, relay, delay_ms, pulse_ms, result, source), newest first
         self.last_result = {}               # relay -> (time, result, error text)
+        self.reserved_addresses = set()     # coils lent to machine_outputs.py (motors / feeders): an ejector pulse never touches them
         self.manual_log_dir = None          # folder for manual_fire_YYYYMMDD.csv (None = no file)
         self.timing_sink = None             # callable(dict): one measurement row per graded fire (fire_timing_log.py); None = off
         self._stop = threading.Event()
@@ -130,6 +131,8 @@ class RelayOutput:
         if not is_ejector(relay):
             log.error("Refused to drive relay %r: only relays %d-%d are ejectors.", relay, FIRST_EJECTOR, LAST_EJECTOR)
             return REFUSED, "not an ejector relay (only 1-40)"
+        if self.address_of(relay) in self.reserved_addresses:
+            return REFUSED, f"M{self.address_of(relay)} is used as a motor / feeder output (MACHINE OUTPUTS)"
         if self.address_of(relay) in self._protected_addresses():
             log.error("Refused to drive ejector %s: it is mapped to the conveyor / feeder address.", relay)
             return REFUSED, f"ejector {relay} is mapped to the conveyor / feeder address M{self.address_of(relay)}"
@@ -252,6 +255,8 @@ class RelayOutput:
             return 0, "PLC not connected: nothing could be written"
         done, failed = 0, []
         for relay in range(FIRST_EJECTOR, LAST_EJECTOR + 1):
+            if self.address_of(relay) in self.reserved_addresses:
+                continue                            # lent to machine_outputs.py: not an ejector now, never written here
             if self.address_of(relay) in self._protected_addresses():
                 failed.append(relay)
             elif self._write(relay, False):
