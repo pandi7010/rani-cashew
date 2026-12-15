@@ -19,7 +19,7 @@ print("  0.5 s after START:", [d for d in mo.on if mo.on[d]])
 pump(1.0)
 print("  1.5 s:", [d for d in mo.on if mo.on[d]])
 pump(2.5)
-print("  4 s:", [d for d in mo.on if mo.on[d]], "| coils:", {a: plc.coils.get(a) for a in (117, 118, 119, 127, 128)})
+print("  4 s:", [d for d in mo.on if mo.on[d]], "| coils:", {a: plc.coils.get(a) for a in (117, 118, 119, 137, 138)})
 shot(app, "30_home_machine_real")
 app._on_start_stop()                              # STOP
 pump(0.7)

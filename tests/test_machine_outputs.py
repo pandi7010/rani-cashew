@@ -65,8 +65,8 @@ class T(unittest.TestCase):
 
     def test_enable_reserves_and_switches_off(self):
         self.assertEqual(self.m.set_enabled(True), "")
-        self.assertEqual(self.out.reserved_addresses, {117, 118, 119, 127, 128})
-        self.assertEqual({a for a, s in self.plc.driver.writes if not s}, {117, 118, 119, 127, 128})
+        self.assertEqual(self.out.reserved_addresses, {117, 118, 119, 137, 138})
+        self.assertEqual({a for a, s in self.plc.driver.writes if not s}, {117, 118, 119, 137, 138})
         self.assertTrue(json.loads((Path(self.tmp.name) / "mo.json").read_text())["enabled"])
         res = self.out.manual_pulse(19, 100)                   # relay 19 = M118: refused, nothing written
         self.assertEqual(res, ro.REFUSED)
@@ -96,7 +96,7 @@ class T(unittest.TestCase):
             self.assertEqual(sum(self.m.on.values()), expect, sec)
         self.m.system_off()
         self.assertFalse(any(self.m.on.values()))
-        self.assertFalse(any(self.plc.driver.coils[a] for a in (117, 118, 119, 127, 128)))
+        self.assertFalse(any(self.plc.driver.coils[a] for a in (117, 118, 119, 137, 138)))
 
     def test_stop_is_reverse_order(self):
         self.m.set_enabled(True)
@@ -111,7 +111,7 @@ class T(unittest.TestCase):
             self.m.step()
             self.assertEqual(sum(not v for v in self.m.on.values()), off, sec)
         offs = [a for a, s in self.plc.driver.writes if not s]
-        self.assertEqual(offs, [128, 127, 119, 118, 117])
+        self.assertEqual(offs, [138, 137, 119, 118, 117])
         self.assertEqual(self.m.sequence_status()[0], False)
 
     def test_system_off_cancels_sequence(self):
@@ -137,7 +137,9 @@ class T(unittest.TestCase):
 
     def test_address_rules(self):
         self.assertTrue(mo.address_problems({**mo.DEFAULT_ADDRESSES, "Motor 2": 117}))
-        self.assertTrue(mo.address_problems({**mo.DEFAULT_ADDRESSES, "Motor 2": 140}))
+        self.assertTrue(mo.address_problems({**mo.DEFAULT_ADDRESSES, "Motor 2": 99}))
+        self.assertTrue(mo.address_problems({**mo.DEFAULT_ADDRESSES, "Motor 2": 148}))
+        self.assertFalse(mo.address_problems({**mo.DEFAULT_ADDRESSES, "Motor 2": 140}))
         self.assertFalse(mo.address_problems(mo.DEFAULT_ADDRESSES))
         self.m.set_enabled(True)
         self.assertTrue(self.m.set_addresses({"Motor 1": 129}))          # not while enabled
@@ -152,10 +154,10 @@ class T(unittest.TestCase):
 
     def test_image_engine_never_frames_reserved(self):
         out = rio.ImageRelayOutput(self.plc, is_running=lambda: False, start_thread=False)
-        out.reserved_addresses = {117, 118, 119, 127, 128}
+        out.reserved_addresses = {117, 118, 119, 137, 138}
         runs = out._runs({r: False for r in range(1, 41)})
         written = {s + i for s, st in runs for i in range(len(st))}
-        self.assertFalse(written & {117, 118, 119, 127, 128})
+        self.assertFalse(written & {117, 118, 119, 137, 138})
         self.assertIn(120, written)
 
 

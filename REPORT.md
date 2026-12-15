@@ -4,6 +4,17 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-15 (52): LED blinks on the motor / feeder coils; Feeder 2 = M137, Feeder 3 = M138
+
+Cause of the blinking PLC LED: the PLC ladder has a timer that auto-resets M100-M139 (PLAN 13.1, vendor tool notes). The program writes ON again every 0.12 s
+(`keepalive_s`) to hold a latched coil, so the LED flickers. The software cannot make it steady; writing faster only floods the Modbus link that the valve
+frames share. Fix is in the PLC (take these coils out of the reset timer) or use coils outside M100-M139 (M140-M147 hold with one write).
+Change made now (owner): default Feeder 2 = M137, Feeder 3 = M138 (Motor 1 / 2, Feeder 1 stay M117 / M118 / M119). **M137 / M138 are inside the reset range too,
+so they may still blink.** Addresses are editable in the MACHINE OUTPUTS card (any M100-M147, unique, only while MACHINE OUTPUTS is OFF, supervisor password).
+A saved `machine_outputs.json` overrides these defaults. Tested with the fake PLC (suite 351 OK, machine self-test). Not tested on the machine.
+
+---
+
 ## 2026-12-15 (51): NeuraControl steps 2 and 3 - sends data, Network card, CLOUD lamp (tested against a fake server only)
 
 `neuracontrol/cloud_client.py` (https only, certificate checked, no redirects, key only in the header), `worker.py` (own thread: tick every 1 s,

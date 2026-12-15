@@ -1,6 +1,6 @@
 """MACHINE OUTPUTS (temporary): 2 motors + 3 feeders on PLC coils that are normally ejectors.
 
-Owner, 2026-12-15: for the time being the coils M117, M118, M119, M127, M128, M129 (ejector relays 18-20 and 28-30) drive
+Owner, 2026-12-15: for the time being some ejector coils (default M117, M118, M119, M137, M138) drive
 motors and feeders; later they go back to ejectors. While this is ENABLED those coils are reserved: relay_output refuses to pulse
 them and the image engine leaves them out of its frames (see `RelayOutput.reserved_addresses`). Switching it off gives them back.
 
@@ -11,7 +11,8 @@ them and the image engine leaves them out of its frames (see `RelayOutput.reserv
     apart. SYSTEM OFF / ALL SWITCH OFF: everything OFF at once. Timings are the owner's (`machine_outputs.json`).
   * Only this module writes these coils. Never the ejector path, never `innovance_plc.py` changes.
   * Every switch is logged in logs/manual_fire_*.csv.
-The assignment device -> M address below is a START value (owner has not confirmed it): edit it in the card or in machine_outputs.json.
+Device -> M address: Feeder 2 = M137, Feeder 3 = M138 (owner); Motor 1 / 2 and Feeder 1 are START values (M117-M119), edit them in the card.
+NOTE: the PLC ladder has a timer that auto-resets M100-M139, so a coil in that range blinks (see REPORT 52); M140-M147 hold with one write.
 """
 import json
 import logging
@@ -24,11 +25,11 @@ log = logging.getLogger("machine")
 
 CONFIG_PATH = app_paths.BASE_DIR / "machine_outputs.json"
 DEVICES = ("Motor 1", "Motor 2", "Feeder 1", "Feeder 2", "Feeder 3")
-DEFAULT_ADDRESSES = {"Motor 1": 117, "Motor 2": 118, "Feeder 1": 119, "Feeder 2": 127, "Feeder 3": 128}     # START values, unconfirmed
+DEFAULT_ADDRESSES = {"Motor 1": 117, "Motor 2": 118, "Feeder 1": 119, "Feeder 2": 137, "Feeder 3": 138}     # Feeder 2 / 3: owner 2026-12-15; Motor 1 / 2 / Feeder 1: START values, unconfirmed
 DEFAULT_CONFIG = {"enabled": False, "addresses": DEFAULT_ADDRESSES, "motor_gap_s": 10.0, "motor_to_feeder_s": 10.0, "feeder_gap_s": 5.0,
                   "stop_gap_s": 5.0, "keepalive_s": 0.12}
-# Coils the owner named for this change-over (only these may ever be given to a device).
-ALLOWED_ADDRESSES = (117, 118, 119, 127, 128, 129)
+# Coils a device may be given: M100-M147 (the 48 coils of the PLC configuration). The owner changes them in the UI.
+ADDRESS_MIN, ADDRESS_MAX = 100, 147
 
 
 def load_config(path=CONFIG_PATH):
@@ -52,8 +53,8 @@ def address_problems(addresses):
         if not isinstance(a, int) or isinstance(a, bool):
             out.append(f"{device}: '{a}' is not an address")
             continue
-        if a not in ALLOWED_ADDRESSES:
-            out.append(f"{device}: M{a} is not one of M{', M'.join(str(x) for x in ALLOWED_ADDRESSES)}")
+        if not ADDRESS_MIN <= a <= ADDRESS_MAX:
+            out.append(f"{device}: M{a} is outside M{ADDRESS_MIN}-M{ADDRESS_MAX}")
         seen.setdefault(a, []).append(device)
     out += [f"M{a} is given to {' and '.join(d)}" for a, d in seen.items() if len(d) > 1]
     return out

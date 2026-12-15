@@ -167,6 +167,8 @@ class PlcDiagnostics(tk.Toplevel):
         self.btn_sys_off.pack()
         self.btn_mo_addr = ui.FlatButton(side, "SAVE ADDRESSES", command=self._mo_save_addresses, kind="muted", height=30, width=210)
         self.btn_mo_addr.pack(pady=(6, 0))
+        tk.Label(side, text="Addresses (M100-M147) can be changed only while MACHINE OUTPUTS is OFF; SAVE asks for the supervisor password.",
+                 font=(F, -10), fg=ui.MUTED, bg=ui.PANEL, wraplength=210, justify="left").pack(pady=(4, 0))
         self.lbl_mo = tk.Label(self, text="", font=(F, ui.F_SMALL, "bold"), fg=ui.MUTED, bg=ui.BG, anchor="w", justify="left", wraplength=1200)
         self.lbl_mo.pack(fill=tk.X, padx=18, pady=(4, 0))
         self._mo_plc_state = {}
@@ -178,7 +180,7 @@ class PlcDiagnostics(tk.Toplevel):
     def _mo_toggle_enabled(self):
         mo = self.mo
         if not mo.enabled and not messagebox.askyesno(
-                "Machine outputs", "Make sure nobody is at the motors, feeders and nozzles.\n\nThe coils M117-M119 and M127-M129 stop being ejectors: "
+                "Machine outputs", "Make sure nobody is at the motors, feeders and nozzles.\n\nThe coils " + ", ".join(f"M{mo.address(d)}" for d in machine_outputs.DEVICES) + " stop being ejectors: "
                 "grading and the ejector tests will not fire them, and the buttons here switch REAL motors and feeders.\n\nSwitch MACHINE OUTPUTS on?"):
             return
         reason = mo.set_enabled(not mo.enabled)
