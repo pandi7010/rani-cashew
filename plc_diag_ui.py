@@ -181,7 +181,7 @@ class PlcDiagnostics(tk.Toplevel):
         mo = self.mo
         if not mo.enabled and not messagebox.askyesno(
                 "Machine outputs", "Make sure nobody is at the motors, feeders and nozzles.\n\nThe coils " + ", ".join(f"M{mo.address(d)}" for d in machine_outputs.DEVICES) + " stop being ejectors: "
-                "grading and the ejector tests will not fire them, and the buttons here switch REAL motors and feeders.\n\nSwitch MACHINE OUTPUTS on?"):
+                "grading and the ejector tests will not fire any of them that is an ejector, and the buttons here switch REAL motors and feeders.\n\nSwitch MACHINE OUTPUTS on?"):
             return
         reason = mo.set_enabled(not mo.enabled)
         self._mo_say(reason or ("MACHINE OUTPUTS ON: the coils are motors / feeders now, all written OFF." if mo.enabled else
@@ -241,7 +241,8 @@ class PlcDiagnostics(tk.Toplevel):
             note = "ON (sent)" if mo.on[d] else "OFF"
             if mo.enabled and d in self._mo_plc_state:
                 note += "  /  PLC reads " + ("?" if seen is None else ("ON" if seen else "OFF"))
-            row["state"].config(text=note if mo.enabled else "coil is an ejector", fg=ui.GOOD if mo.on[d] else ui.MUTED)
+            row["state"].config(text=note if mo.enabled else ("coil is an ejector" if mo.address(d) <= machine_outputs.LADDER_RESET_MAX else "free coil (not an ejector)"),
+                                fg=ui.GOOD if mo.on[d] else ui.MUTED)
         self.btn_sys_on.set_enabled(mo.enabled and online and not running)
         self.btn_sys_off.set_enabled(mo.enabled)
         if seq:

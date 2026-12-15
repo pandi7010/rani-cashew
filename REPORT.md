@@ -4,6 +4,17 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-15 (53): steady LED - motors and feeders default to M140-M144, written once
+
+Owner: the PLC LED must not blink. A coil in M100-M139 is reset by the PLC ladder timer, so it can only be held by rewriting and then it flickers;
+nothing in the software can change that. Now: defaults Motor 1 = M140, Motor 2 = M141, Feeder 1 = M142, Feeder 2 = M143, Feeder 3 = M144 (the owner's first mapping;
+Feeder 2 = M137 / Feeder 3 = M138 from entry 52 were replaced because they are in the reset range). A coil above M139 is written ONCE when switched ON, never rewritten, and only
+READ every 5 s; if it reads OFF while it should be ON it is written again (logged). Coils at M139 or below still get the 0.12 s rewrite (blink). Addresses stay editable in the card.
+**Conflict to know:** the Home CONVEYOR / FEEDER buttons write M140 / M141 (`set_conveyor`, `set_feeder`): with MACHINE OUTPUTS on they now switch Motor 1 / Motor 2.
+The self-test now stops if it would write the real `machine_outputs.json`. Tests: suite 352 OK. Not tested on the machine (LED, read-back).
+
+---
+
 ## 2026-12-15 (52): LED blinks on the motor / feeder coils; Feeder 2 = M137, Feeder 3 = M138
 
 Cause of the blinking PLC LED: the PLC ladder has a timer that auto-resets M100-M139 (PLAN 13.1, vendor tool notes). The program writes ON again every 0.12 s

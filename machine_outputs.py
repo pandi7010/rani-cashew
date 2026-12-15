@@ -11,8 +11,8 @@ them and the image engine leaves them out of its frames (see `RelayOutput.reserv
     apart. SYSTEM OFF / ALL SWITCH OFF: everything OFF at once. Timings are the owner's (`machine_outputs.json`).
   * Only this module writes these coils. Never the ejector path, never `innovance_plc.py` changes.
   * Every switch is logged in logs/manual_fire_*.csv.
-Device -> M address: Feeder 2 = M137, Feeder 3 = M138 (owner); Motor 1 / 2 and Feeder 1 are START values (M117-M119), edit them in the card.
-NOTE: the PLC ladder has a timer that auto-resets M100-M139, so a coil in that range blinks (see REPORT 52); M140-M147 hold with one write.
+Device -> M address default M140-M144 (owner's first mapping), editable in the card. The PLC ladder auto-resets M100-M139, so a coil in that range
+needs a rewrite every `keepalive_s` and its LED blinks (REPORT 52); M140+ is written ONCE, stays ON, and is only read back every few seconds.
 """
 import json
 import logging
@@ -25,9 +25,11 @@ log = logging.getLogger("machine")
 
 CONFIG_PATH = app_paths.BASE_DIR / "machine_outputs.json"
 DEVICES = ("Motor 1", "Motor 2", "Feeder 1", "Feeder 2", "Feeder 3")
-DEFAULT_ADDRESSES = {"Motor 1": 117, "Motor 2": 118, "Feeder 1": 119, "Feeder 2": 137, "Feeder 3": 138}     # Feeder 2 / 3: owner 2026-12-15; Motor 1 / 2 / Feeder 1: START values, unconfirmed
+DEFAULT_ADDRESSES = {"Motor 1": 140, "Motor 2": 141, "Feeder 1": 142, "Feeder 2": 143, "Feeder 3": 144}     # owner's first mapping; outside the ladder reset range
 DEFAULT_CONFIG = {"enabled": False, "addresses": DEFAULT_ADDRESSES, "motor_gap_s": 10.0, "motor_to_feeder_s": 10.0, "feeder_gap_s": 5.0,
                   "stop_gap_s": 5.0, "keepalive_s": 0.12}
+LADDER_RESET_MAX = 139      # the PLC ladder auto-resets M100-M139 (ejector pulse timer): a coil there needs a rewrite and blinks. M140+ holds with one write.
+VERIFY_S = 5.0              # a held coil outside that range is only READ this often; if it reads OFF while it should be ON it is written again
 # Coils a device may be given: M100-M147 (the 48 coils of the PLC configuration). The owner changes them in the UI.
 ADDRESS_MIN, ADDRESS_MAX = 100, 147
 
@@ -84,6 +86,7 @@ class MachineOutputs:
         self._plan = []                                  # [(due time, device)] of a running SYSTEM ON
         self._t0 = None
         self._last_keep = 0.0
+        self._last_verify = 0.0
         self.error = ""
         self._stop = threading.Event()
         self._apply_reservation()
@@ -284,7 +287,13 @@ class MachineOutputs:
         if self.enabled and now - self._last_keep >= float(self.cfg["keepalive_s"]):
             self._last_keep = now
             for device in DEVICES:
-                if self.on[device] and self._connected():
+                if self.on[device] and self.address(device) <= LADDER_RESET_MAX and self._connected():
+                    self._write(device, True)              # only coils the ladder resets; the others are never rewritten (steady LED)
+        if self.enabled and now - self._last_verify >= VERIFY_S:
+            self._last_verify = now
+            for device in DEVICES:
+                if self.on[device] and self.address(device) > LADDER_RESET_MAX and self._connected() and self.read(device) is False:
+                    log.warning("[MACHINE] %s (M%s) read OFF while it should be ON: written ON again", device, self.address(device))
                     self._write(device, True)
 
     def _run(self):

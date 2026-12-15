@@ -65,13 +65,32 @@ class T(unittest.TestCase):
 
     def test_enable_reserves_and_switches_off(self):
         self.assertEqual(self.m.set_enabled(True), "")
-        self.assertEqual(self.out.reserved_addresses, {117, 118, 119, 137, 138})
-        self.assertEqual({a for a, s in self.plc.driver.writes if not s}, {117, 118, 119, 137, 138})
+        self.assertEqual(self.out.reserved_addresses, {140, 141, 142, 143, 144})
+        self.assertEqual({a for a, s in self.plc.driver.writes if not s}, {140, 141, 142, 143, 144})
         self.assertTrue(json.loads((Path(self.tmp.name) / "mo.json").read_text())["enabled"])
+        self.m.set_enabled(False)
+        self.assertEqual(self.m.set_addresses({"Motor 2": 118}), "")           # M118 is ejector 19
+        self.m.set_enabled(True)
         res = self.out.manual_pulse(19, 100)                   # relay 19 = M118: refused, nothing written
         self.assertEqual(res, ro.REFUSED)
 
+    def test_no_rewrite_outside_the_ladder_range_but_verify(self):
+        self.m.set_enabled(True)
+        self.m.switch("Motor 1", True)                          # M140: written once
+        self.plc.driver.writes.clear()
+        for sec in (0.5, 1.0, 2.0, 3.0, 4.0):
+            self.t[0] = sec
+            self.m.step()
+        self.assertEqual([w for w in self.plc.driver.writes if w[0] == 140], [])      # no keep-alive: the LED stays steady
+        self.plc.driver.coils[140] = False                      # something switched it OFF behind our back
+        self.t[0] = 20.0
+        self.m.step()
+        self.assertTrue(self.plc.driver.coils[140])             # the slow read-back wrote it again
+
     def test_latch_and_keepalive(self):
+        self.m.set_enabled(True)
+        self.m.set_enabled(False)
+        self.assertEqual(self.m.set_addresses({"Motor 1": 117}), "")      # a coil in the ladder reset range: rewritten
         self.m.set_enabled(True)
         self.assertEqual(self.m.switch("Motor 1", True), "")
         self.assertTrue(self.plc.driver.coils[117])
@@ -96,7 +115,7 @@ class T(unittest.TestCase):
             self.assertEqual(sum(self.m.on.values()), expect, sec)
         self.m.system_off()
         self.assertFalse(any(self.m.on.values()))
-        self.assertFalse(any(self.plc.driver.coils[a] for a in (117, 118, 119, 137, 138)))
+        self.assertFalse(any(self.plc.driver.coils[a] for a in (140, 141, 142, 143, 144)))
 
     def test_stop_is_reverse_order(self):
         self.m.set_enabled(True)
@@ -111,7 +130,7 @@ class T(unittest.TestCase):
             self.m.step()
             self.assertEqual(sum(not v for v in self.m.on.values()), off, sec)
         offs = [a for a, s in self.plc.driver.writes if not s]
-        self.assertEqual(offs, [138, 137, 119, 118, 117])
+        self.assertEqual(offs, [144, 143, 142, 141, 140])
         self.assertEqual(self.m.sequence_status()[0], False)
 
     def test_system_off_cancels_sequence(self):
@@ -132,14 +151,14 @@ class T(unittest.TestCase):
         self.m.set_enabled(True)
         self.m.switch("Feeder 1", True)
         self.m.set_enabled(False)
-        self.assertFalse(self.plc.driver.coils[119])
+        self.assertFalse(self.plc.driver.coils[142])
         self.assertEqual(self.out.reserved_addresses, set())
 
     def test_address_rules(self):
-        self.assertTrue(mo.address_problems({**mo.DEFAULT_ADDRESSES, "Motor 2": 117}))
+        self.assertTrue(mo.address_problems({**mo.DEFAULT_ADDRESSES, "Motor 2": 140}))
         self.assertTrue(mo.address_problems({**mo.DEFAULT_ADDRESSES, "Motor 2": 99}))
         self.assertTrue(mo.address_problems({**mo.DEFAULT_ADDRESSES, "Motor 2": 148}))
-        self.assertFalse(mo.address_problems({**mo.DEFAULT_ADDRESSES, "Motor 2": 140}))
+        self.assertFalse(mo.address_problems({**mo.DEFAULT_ADDRESSES, "Motor 2": 147}))
         self.assertFalse(mo.address_problems(mo.DEFAULT_ADDRESSES))
         self.m.set_enabled(True)
         self.assertTrue(self.m.set_addresses({"Motor 1": 129}))          # not while enabled
@@ -149,15 +168,15 @@ class T(unittest.TestCase):
         self.m.switch("Motor 1", True)
         self.plc.driver.writes.clear()
         self.out.all_ejectors_off()
-        self.assertNotIn(117, [a for a, _ in self.plc.driver.writes])
-        self.assertTrue(self.plc.driver.coils[117])
+        self.assertNotIn(140, [a for a, _ in self.plc.driver.writes])
+        self.assertTrue(self.plc.driver.coils[140])
 
     def test_image_engine_never_frames_reserved(self):
         out = rio.ImageRelayOutput(self.plc, is_running=lambda: False, start_thread=False)
-        out.reserved_addresses = {117, 118, 119, 137, 138}
+        out.reserved_addresses = {140, 141, 142, 143, 144}
         runs = out._runs({r: False for r in range(1, 41)})
         written = {s + i for s, st in runs for i in range(len(st))}
-        self.assertFalse(written & {117, 118, 119, 137, 138})
+        self.assertFalse(written & {140, 141, 142, 143, 144})
         self.assertIn(120, written)
 
 
