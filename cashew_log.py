@@ -31,6 +31,7 @@ class CashewLog:
         self._stop = threading.Event()
         self._thread = None
         self.dropped = 0
+        self.listeners = []         # callables (when, row): called in the writer thread after the row is written; errors are caught
 
     def start(self):
         if self._thread is None:
@@ -66,6 +67,11 @@ class CashewLog:
                 when, row, frames = self._queue.get(timeout=0.2)
             except queue.Empty:
                 continue
+            for listener in list(self.listeners):
+                try:
+                    listener(when, row)
+                except Exception:
+                    log.exception("A cashew log listener failed")
             try:
                 day = when.strftime("%Y%m%d")
                 self._write_csv(self.folder / f"cashews_{day}.csv", when, row)

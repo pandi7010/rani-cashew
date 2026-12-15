@@ -4,6 +4,18 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-15 (50): NeuraControl step 1 - collector, offline queue, settings (nothing sends yet)
+
+Website: the 002 migration ran with 0 errors, `main` pushed (`2023938`), Render needs `ADMIN_ALLOWED_IPS` (owner is doing it).
+New package `neuracontrol/`: `collector.py` (counts per interval from CashewLog rows: good / undefined / rejected as in PLAN 16a, grade names
+from the rows, weights null, running / idle / error seconds, idle after 30 s without a cashew), `offline_queue.py` (SQLite, event_id kept for
+every retry, deleted only when delivered, invalid records set aside, open interval saved so a power cut loses little), `configuration.py`
+(`~/.config/gsn_v21/neuracontrol.json`, mode 600, key never in repr / logs). `cashew_log.py`: optional `listeners`, called in the writer thread
+before the disk write; a failing listener is caught. The grading code is not changed. Tests: 10 new, suite 343 OK.
+**Not built yet:** HTTP client, worker threads, Network card, lamp (steps 2-3). The API key is not needed until step 2 is tried against the site.
+
+---
+
 ## 2026-12-15 (49): MACHINE start / stop order changed
 
 START: Motor 1 now, Motor 2 after 10 s (`motor_gap_s`), Feeder 1 10 s after Motor 2 (`motor_to_feeder_s`), Feeder 2 and 3 each 5 s later.
