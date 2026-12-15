@@ -4,6 +4,17 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-15 (48): Home page MACHINE card now drives the real PLC
+
+`machine_ui.py`: the simulation is gone (no fake devices, no "sim. fault"). AUTO: START sends SYSTEM ON (motors, Feeder 1 after 10 s, then +5 s each),
+STOP switches all five OFF at once. MANUAL: latch ON / OFF per device. ALL SWITCH OFF works as before. It writes only while MACHINE OUTPUTS is ON
+(PLC diagnostics page); otherwise the card says so and START / STOP does nothing to the machine. No confirmation question on START (you asked
+for it to follow START). **Decision needed:** STOP is "all at once"; the old simulation stopped in reverse order, but there is no running signal now.
+Tested: unit tests (332 OK), self-test with fake PLC (`tools/selftest_machine.py`: START order and timing, STOP, MANUAL, nothing written while OFF).
+**Not tested:** real PLC, motors, feeders.
+
+---
+
 ## 2026-12-15 (47): MACHINE OUTPUTS on the PLC diagnostics page (motors / feeders on borrowed ejector coils)
 
 New `machine_outputs.py`, card on PLC DIAGNOSTICS, switch **MACHINE OUTPUTS** (default OFF, saved in `machine_outputs.json`). While ON, the coils

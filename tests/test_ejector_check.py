@@ -30,6 +30,14 @@ class FakeDriver:
                 plc._write_relay(relay, bool(state))
         return True
 
+    def write_coil(self, address, state):
+        """Single coil write by machine_outputs.py (motors / feeders): kept apart from the ejector writes."""
+        plc = self.plc
+        if not plc.connected_flag:
+            return False
+        plc.coils[address] = bool(state)
+        return True
+
     def read_coils(self, address, count):
         self.plc.reads.append(address)
         if not self.plc.connected_flag or address in self.plc.unreadable:

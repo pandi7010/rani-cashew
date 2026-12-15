@@ -64,7 +64,8 @@ def schedule(cfg):
 
 
 class MachineOutputs:
-    def __init__(self, plc, relay_output, path=CONFIG_PATH, clock=time.monotonic, start_thread=True):
+    def __init__(self, plc, relay_output, path=None, clock=time.monotonic, start_thread=True):
+        path = path or CONFIG_PATH                       # looked up now, so a test can point it elsewhere
         self._plc, self._out, self.path, self._clock = plc, relay_output, path, clock
         self.cfg = load_config(path)
         self._lock = threading.RLock()
@@ -132,6 +133,9 @@ class MachineOutputs:
         return ""
 
     # ------------------------------------------------------------------ PLC access (the only writes of this module)
+    def is_connected(self):
+        return self._connected()
+
     def _connected(self):
         try:
             return bool(self._plc.is_connected())

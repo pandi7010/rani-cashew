@@ -3571,7 +3571,7 @@ class App(tk.Tk):
         self.golden_pneumatic_btn = ui.FlatButton(ops, "Auto Capture", command=toggle_golden, height=32, width=165)
         self.golden_pneumatic_btn.pack(anchor="w")
 
-        self.machine_card = machine_ui.MachineCard(p_prod, self)      # MANUAL / AUTO motors + feeders (simulated); only watches START / STOP
+        self.machine_card = machine_ui.MachineCard(p_prod, self)      # MANUAL / AUTO motors + feeders on the real PLC; only watches START / STOP
         self.machine_card.pack(fill=tk.X, pady=(ui.GRID, 0))
 
         self.alarm_box = tk.Frame(p_prod, bg=ui.mix(ui.PANEL, ui.BAD, 0.18), highlightthickness=1, highlightbackground=ui.BAD)
