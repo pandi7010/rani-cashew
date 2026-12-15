@@ -19,7 +19,7 @@ class Settings:
     idle_after_s: int = 30           # RUNNING with no cashew for this long = idle (owner 2026-12-12, configurable)
 
     def masked_key(self):
-        return "" if not self.api_key else self.api_key[:4] + "*" * 8
+        return "" if not self.api_key else "*" * 10          # nothing of the key is shown
 
     def problems(self):
         out = []

@@ -1,0 +1,221 @@
+"""NeuraControl cloud reporting inside the grader: the controller that owns the worker, the Network page card and the top bar lamp.
+
+Cloud reporting only READS the grader (phase, camera, model, fps) and listens to the cashew log; it never writes to shared_state,
+the PLC or the settings, and a failure only changes the lamp. It is OFF until the owner enables it (PLAN.md section 16).
+"""
+import logging
+import subprocess
+import threading
+import time
+import tkinter as tk
+from pathlib import Path
+
+import app_paths
+import ui_theme as ui
+from neuracontrol import collector as col
+from neuracontrol import configuration as cfg
+from neuracontrol.cloud_client import CloudClient
+from neuracontrol.offline_queue import OfflineQueue
+from neuracontrol.worker import Worker, GREEN, YELLOW, RED
+
+log = logging.getLogger("neuracontrol")
+
+
+def software_version():
+    try:
+        out = subprocess.run(["git", "-C", str(app_paths.BASE_DIR), "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=3)
+        return out.stdout.strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+class CloudController:
+    def __init__(self, app, settings_path=None, queue_path=None):
+        self.app = app
+        self.settings_path = settings_path or cfg.CONFIG_PATH
+        self.queue_path = queue_path or (Path(self.settings_path).parent / "neuracontrol_queue.db")
+        self.settings = cfg.load(self.settings_path)
+        self.version = software_version()
+        self.worker = self.queue = self.collector = None
+        self.last_test = ""
+        if self.settings.enabled:
+            if self.settings.problems():
+                self.settings.enabled = False
+            else:
+                self._start()
+
+    # ------------------------------------------------------------------ the grader state, read only
+    def provider(self):
+        app = self.app
+        cam = app.camera_thread
+        try:
+            model_ok = bool(app.processing_thread.cnn_classes)
+        except Exception:
+            model_ok = False
+        try:
+            fps = float(cam.fps)
+        except Exception:
+            fps = None
+        try:
+            cnn = Path(app._active_cnn_path()).name
+        except Exception:
+            cnn = ""
+        return {"running": app.shared_state.phase == "RUNNING", "camera_ok": bool(cam.is_connected), "model_ok": model_ok, "fps": fps,
+                "software_version": self.version, "ai_model_version": cnn}
+
+    # ------------------------------------------------------------------ switch on / off
+    def _start(self):
+        Path(self.queue_path).parent.mkdir(parents=True, exist_ok=True)
+        self.queue = OfflineQueue(self.queue_path)
+        self.collector = col.Collector(idle_after_s=self.settings.idle_after_s)
+        self.app.processing_thread.cashew_log.listeners.append(self.collector.on_row)
+        self.worker = Worker(self.settings, self.collector, self.queue, CloudClient(self.settings), self.provider)
+        log.info("[NEURACONTROL] reporting started: %s machine %s", self.settings.url, self.settings.machine_id)
+
+    def _stop(self):
+        if self.worker is not None:
+            self.worker.stop()
+        try:
+            self.app.processing_thread.cashew_log.listeners.remove(self.collector.on_row)
+        except (ValueError, AttributeError):
+            pass
+        if self.queue is not None:
+            self.queue.close()
+        self.worker = self.queue = self.collector = None
+        log.info("[NEURACONTROL] reporting stopped")
+
+    def save(self, url, machine_id, api_key):
+        """Returns "" or the problem. The key is kept when `api_key` is empty (the field shows it masked)."""
+        new = cfg.Settings(**{**self.settings.__dict__, "url": url.strip(), "machine_id": machine_id.strip(),
+                              "api_key": api_key.strip() or self.settings.api_key})
+        problems = new.problems()
+        if problems:
+            return "; ".join(problems)
+        was = self.settings.enabled
+        if was:
+            self._stop()
+        self.settings = new
+        cfg.save(self.settings, self.settings_path)
+        if was:
+            self._start()
+        return ""
+
+    def set_enabled(self, enabled):
+        if enabled == self.settings.enabled:
+            return ""
+        if enabled:
+            problems = self.settings.problems()
+            if problems:
+                return "; ".join(problems)
+            self.settings.enabled = True
+            cfg.save(self.settings, self.settings_path)
+            self._start()
+        else:
+            self._stop()
+            self.settings.enabled = False
+            cfg.save(self.settings, self.settings_path)
+        return ""
+
+    def test_connection(self, done):
+        """One heartbeat in a thread; done(text, ok) is called in the UI thread."""
+        settings = self.settings
+        problems = settings.problems()
+        if problems:
+            done("; ".join(problems), False)
+            return
+
+        def run():
+            status, text = CloudClient(settings).heartbeat({
+                "machine_id": settings.machine_id, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "operating_status": "stopped", "software_version": self.version, "ai_model_version": "", "fps": None})
+            ok = status is not None and 200 <= status < 300
+            msg = "Connected: the server accepted the key." if ok else (
+                "The server refused the key or machine ID." if status in (401, 403) else (f"Server answered {status}." if status else f"No connection: {text}"))
+            try:
+                self.app.after(0, lambda: done(msg, ok))
+            except Exception:
+                pass
+        threading.Thread(target=run, daemon=True, name="NeuraControlTest").start()
+
+    def stop(self):
+        if self.worker is not None:
+            self._stop()
+
+    # ------------------------------------------------------------------ for the UI
+    def lamp(self):
+        """(text, colour) for the top bar pill."""
+        if self.worker is None:
+            return "OFF", ui.MUTED
+        st = self.worker.status()
+        return {GREEN: ("ONLINE", ui.GOOD), YELLOW: ("SYNCING", ui.WARN), RED: ("FAILED", ui.BAD)}.get(st["state"], ("OFF", ui.MUTED))
+
+
+def build_card(app, parent, net_card, net_field):
+    """The NEURACONTROL card of the Network page."""
+    F, ctl = ui.FONT, app.cloud
+    body = net_card("NEURACONTROL", "cloud reports: counts every 60 s, heartbeat every 20 s. Off until enabled. Grading is never affected.")
+    fields = tk.Frame(body, bg=ui.PANEL)
+    fields.pack(fill=tk.X)
+    app.nc_url_var = tk.StringVar(value=ctl.settings.url)
+    app.nc_machine_var = tk.StringVar(value=ctl.settings.machine_id)
+    app.nc_key_var = tk.StringVar(value="")
+    net_field(fields, 0, 0, "Server address (https://...)", app.nc_url_var, 34)
+    net_field(fields, 1, 0, "Machine ID", app.nc_machine_var, 24)
+    net_field(fields, 2, 0, "API key (kept hidden)", app.nc_key_var, 34)
+    for child in fields.winfo_children():
+        if isinstance(child, tk.Entry) and child.cget("textvariable") == str(app.nc_key_var):
+            child.config(show="*")
+    app.nc_key_hint = tk.Label(fields, text="", font=(F, -11), fg=ui.MUTED, bg=ui.PANEL)
+    app.nc_key_hint.grid(row=2, column=2, sticky="w")
+    app.nc_status = tk.Label(body, text="", font=(F, ui.F_BODY, "bold"), fg=ui.MUTED, bg=ui.PANEL, anchor="w", justify="left", wraplength=900)
+    app.nc_status.pack(fill=tk.X, pady=(8, 0))
+    app.nc_detail = tk.Label(body, text="", font=(F, ui.F_SMALL), fg=ui.MUTED, bg=ui.PANEL, anchor="w", justify="left")
+    app.nc_detail.pack(fill=tk.X)
+    row = tk.Frame(body, bg=ui.PANEL)
+    row.pack(fill=tk.X, pady=(12, 0))
+
+    def say(text, colour=ui.MUTED):
+        app.nc_status.config(text=text, fg=colour)
+
+    def save():
+        if not app._ask_admin_password("Save NeuraControl settings"):
+            return
+        problem = ctl.save(app.nc_url_var.get(), app.nc_machine_var.get(), app.nc_key_var.get())
+        app.nc_key_var.set("")
+        say(problem or "Saved.", ui.BAD if problem else ui.GOOD)
+
+    def test():
+        say("Testing ...", ui.WARN)
+        typed = (app.nc_url_var.get().strip(), app.nc_machine_var.get().strip(), app.nc_key_var.get().strip())
+        if typed[2] or typed[0] != ctl.settings.url or typed[1] != ctl.settings.machine_id:
+            say("Save the new values first (the test uses the saved settings).", ui.WARN)
+            return
+        ctl.test_connection(lambda text, ok: say(text, ui.GOOD if ok else ui.BAD))
+
+    def toggle():
+        if not app._ask_admin_password("NeuraControl reporting"):
+            return
+        problem = ctl.set_enabled(not ctl.settings.enabled)
+        say(problem or ("Reporting ENABLED." if ctl.settings.enabled else "Reporting DISABLED."), ui.BAD if problem else ui.GOOD)
+
+    ui.FlatButton(row, "SAVE", save, kind="primary", height=38, width=120).pack(side=tk.LEFT)
+    ui.FlatButton(row, "TEST CONNECTION", test, height=38, width=190).pack(side=tk.LEFT, padx=10)
+    app.nc_toggle = ui.FlatButton(row, "ENABLE", toggle, kind="outline", height=38, width=140)
+    app.nc_toggle.pack(side=tk.LEFT)
+
+
+def refresh_card(app):
+    """Called with the other status refreshes: the card's lamp text and counters."""
+    ctl = app.cloud
+    if not hasattr(app, "nc_status"):
+        return
+    app.nc_toggle.set_text("DISABLE" if ctl.settings.enabled else "ENABLE")
+    app.nc_key_hint.config(text=("saved key: " + ctl.settings.masked_key()) if ctl.settings.api_key else "no key saved")
+    if ctl.worker is None:
+        app.nc_detail.config(text="Reporting is OFF. Nothing is sent.")
+        return
+    st = ctl.worker.status()
+    fmt = lambda t: "never" if not t else time.strftime("%H:%M:%S", time.localtime(t))
+    app.nc_detail.config(text=f"last upload {fmt(st['last_upload'])}   last heartbeat {fmt(st['last_heartbeat'])}   waiting records {st['pending']}"
+                              f"   set aside {st['rejected']}" + (f"\n{st['error']}" if st["error"] else ""),
+                         fg=ui.BAD if st["error"] else ui.MUTED)

@@ -67,6 +67,8 @@ app_paths.CAPTURES_DIR, app_paths.DETECTS_DIR = T / "captures", T / "detects"
 app_paths.MACHINE_CONFIG_PATH, app_paths.ACTIVE_MODELS_PATH = T / "machine_config.json", T / "active_models.json"
 import machine_outputs
 machine_outputs.CONFIG_PATH = T / "machine_outputs.json"      # never the owner's file
+import neuracontrol.configuration as _nc_cfg
+_nc_cfg.CONFIG_PATH = T / "neuracontrol.json"                  # never the owner's key
 import cashew_cnn_grader as g
 import ui_debug
 from test_relay_output import FakePLC

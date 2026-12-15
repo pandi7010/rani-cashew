@@ -52,6 +52,7 @@ import production_capture
 import undefined_capture
 import disk_guard
 import machine_outputs
+import neuracontrol_ui
 import machine_ui
 import detect_capture
 import colour_size
@@ -2525,6 +2526,7 @@ class App(tk.Tk):
             model=yolo_model
         )
         self.relay_output.timing_sink = self.processing_thread.fire_timing_log.write     # one measurement row per graded fire
+        self.cloud = neuracontrol_ui.CloudController(self)       # NeuraControl reporting: reads the grader, off until the owner enables it
         
         self.current_video_geometry = {}
         
@@ -2652,7 +2654,7 @@ class App(tk.Tk):
         self._pill_bar = top
         for key, name, short in (("camera", "CAMERA", "CAM"), ("plc", "PLC", "PLC"), ("safety", "SAFETY", "SAFETY"),
                                  ("conveyor", "CONVEYOR", "CONV"), ("state", "STATE", "STATE"),
-                                 ("check", "EJECTOR CHECK", "EJ CHECK")):
+                                 ("check", "EJECTOR CHECK", "EJ CHECK"), ("cloud", "CLOUD", "CLOUD")):
             pill = ui.Pill(top, name, "—", ui.MUTED, short=short)
             pill.pack(side=tk.LEFT, padx=3, pady=13)
             self.pills[key] = pill
@@ -3452,6 +3454,11 @@ class App(tk.Tk):
         if self.ejector_check.busy():
             check_text, check_level = f"RUNNING R{self.ejector_check.current_relay or '-'}", "warn"
         self.pills["check"].set(check_text, {"good": ui.GOOD, "warn": ui.WARN, "bad": ui.BAD}.get(check_level, ui.MUTED))
+        try:
+            self.pills["cloud"].set(*self.cloud.lamp())
+            neuracontrol_ui.refresh_card(self)
+        except Exception:
+            log.exception("cloud lamp failed")
 
         counts = ss.get_result_counts()
         total = sum(n for key, n in counts.items() if not key.startswith(("UNDEFINED: ", decision.IGNORED_PREFIX)))
@@ -4186,6 +4193,7 @@ class App(tk.Tk):
         cam_card = net_card("CAMERA", "USB3 Vision through Aravis; settings are on the Vision ROI page")
         self.lbl_net_camera = tk.Label(cam_card, text="", font=(F, ui.F_BODY), fg=ui.TEXT, bg=ui.PANEL, anchor="w", justify="left")
         self.lbl_net_camera.pack(fill=tk.X)
+        neuracontrol_ui.build_card(self, p_net, net_card, net_field)
 
         self._build_tcm_studio_page()
         self._build_annotate_page()
@@ -7967,6 +7975,8 @@ except Exception as e:
             self.processing_thread.capture.stop()
             self.processing_thread.undefined_capture.stop()
             self.processing_thread.detect_capture.stop()
+        if hasattr(self, 'cloud'):
+            self.cloud.stop()
         if hasattr(self, 'machine_outputs'):
             self.machine_outputs.stop()
         if hasattr(self, 'relay_output'):

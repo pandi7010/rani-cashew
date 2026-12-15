@@ -4,6 +4,20 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-15 (51): NeuraControl steps 2 and 3 - sends data, Network card, CLOUD lamp (tested against a fake server only)
+
+`neuracontrol/cloud_client.py` (https only, certificate checked, no redirects, key only in the header), `worker.py` (own thread: tick every 1 s,
+interval close every 60 s, heartbeat every 20 s, open interval saved every 5 s, backlog oldest first, retry 5 s doubling to 5 min; 401 / 403 keep
+all records, 400 sets the record aside, 2xx and 409 = delivered), `neuracontrol_ui.py` (controller, NETWORK page card: address, machine ID, API key
+hidden, SAVE / TEST CONNECTION / ENABLE with the admin password; top bar pill CLOUD: OFF / ONLINE / SYNCING / FAILED). Reads the grader only
+(phase, camera, model, fps, software = git commit, AI model = active CNN file). Off until enabled; the saved enabled state is restored at start.
+Tools: `tools/fake_neuracontrol_server.py`, `tools/selftest_cloud.py`. Tests: 8 more, suite OK. Self-test: counts and grade names arrive, server down ->
+records wait, server back -> sent once each, lamp changes.
+**To go live:** register the machine on the site, then on the Network page enter address `https://neuracontrol.onrender.com`, Machine ID, API key,
+SAVE, TEST CONNECTION, ENABLE. **Not tested:** the real site (needs the key), a long outage, the frame rate with reporting on (check it on the machine).
+
+---
+
 ## 2026-12-15 (50): NeuraControl step 1 - collector, offline queue, settings (nothing sends yet)
 
 Website: the 002 migration ran with 0 errors, `main` pushed (`2023938`), Render needs `ADMIN_ALLOWED_IPS` (owner is doing it).
