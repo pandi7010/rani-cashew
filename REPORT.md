@@ -4,6 +4,16 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-15 (54): machine output addresses "lost" after a restart
+
+Reproduced in `tools/selftest_machine_addresses.py`: addresses TYPED in the card but not SAVED stayed in the boxes while the machine used the old saved ones, and
+MACHINE OUTPUTS ON gave no warning; after a restart the typed values were gone. The save itself works (file written, read again after a restart, also in the log of
+21:52 where M119 / M137 / M138 survived a restart). Now: ON is refused while the boxes differ from the saved values; changed boxes show "NOT SAVED yet"; SAVE shows exactly what
+was written; the file is written whole and renamed (no half file); an unreadable file is logged instead of silently using the defaults; load and save are logged in `grader.log`
+(`[MACHINE] settings ...`). If it happens again, `grep "MACHINE\] settings" logs/grader.log` shows which file and which addresses were loaded at each start.
+
+---
+
 ## 2026-12-15 (53): steady LED - motors and feeders default to M140-M144, written once
 
 Owner: the PLC LED must not blink. A coil in M100-M139 is reset by the PLC ladder timer, so it can only be held by rewriting and then it flickers;

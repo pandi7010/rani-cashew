@@ -16,6 +16,7 @@ needs a rewrite every `keepalive_s` and its LED blinks (REPORT 52); M140+ is wri
 """
 import json
 import logging
+import os
 import threading
 import time
 
@@ -42,8 +43,10 @@ def load_config(path=CONFIG_PATH):
             if key in data:
                 cfg[key] = data[key]
         cfg["addresses"].update({d: int(a) for d, a in data.get("addresses", {}).items() if d in DEVICES})
-    except (OSError, ValueError, TypeError, AttributeError):
-        pass
+    except FileNotFoundError:
+        pass                                              # first start: the defaults
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        log.warning("[MACHINE] %s could not be read (%s): the DEFAULT addresses are used", path, exc)
     cfg["enabled"] = bool(cfg["enabled"])
     return cfg
 
@@ -81,6 +84,7 @@ class MachineOutputs:
         path = path or CONFIG_PATH                       # looked up now, so a test can point it elsewhere
         self._plc, self._out, self.path, self._clock = plc, relay_output, path, clock
         self.cfg = load_config(path)
+        log.info("[MACHINE] settings %s: enabled %s, addresses %s", path, self.cfg["enabled"], self.cfg["addresses"])
         self._lock = threading.RLock()
         self.on = {d: False for d in DEVICES}            # what the grader last commanded (the PLC is read back by the UI)
         self._plan = []                                  # [(due time, device)] of a running SYSTEM ON
@@ -109,8 +113,13 @@ class MachineOutputs:
 
     def _save(self):
         try:
-            with open(self.path, "w", encoding="utf-8") as f:
+            tmp = str(self.path) + ".tmp"                  # written whole, then renamed: a power cut never leaves a half file
+            with open(tmp, "w", encoding="utf-8") as f:
                 f.write(json.dumps(self.cfg, indent=2))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+            log.info("[MACHINE] settings saved to %s: enabled %s, addresses %s", self.path, self.cfg["enabled"], self.cfg["addresses"])
         except OSError:
             log.warning("Could not save machine_outputs.json")
 

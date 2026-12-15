@@ -179,6 +179,10 @@ class PlcDiagnostics(tk.Toplevel):
 
     def _mo_toggle_enabled(self):
         mo = self.mo
+        if not mo.enabled and self._mo_typed() != {d: mo.address(d) for d in machine_outputs.DEVICES}:
+            self._mo_say("NOT SWITCHED ON: the addresses in the boxes are not saved yet (orange). Click SAVE ADDRESSES first, "
+                         "or retype the saved ones. The machine only uses SAVED addresses.", ui.BAD)
+            return
         if not mo.enabled and not messagebox.askyesno(
                 "Machine outputs", "Make sure nobody is at the motors, feeders and nozzles.\n\nThe coils " + ", ".join(f"M{mo.address(d)}" for d in machine_outputs.DEVICES) + " stop being ejectors: "
                 "grading and the ejector tests will not fire any of them that is an ejector, and the buttons here switch REAL motors and feeders.\n\nSwitch MACHINE OUTPUTS on?"):
@@ -214,13 +218,15 @@ class PlcDiagnostics(tk.Toplevel):
             row["entry"].config(fg=ui.WARN if typed[d] != mo.address(d) else ui.TEXT)
         if problems:
             self._mo_say("Addresses: " + "; ".join(problems), ui.BAD)
+        elif changed:
+            self._mo_say("Addresses changed but NOT SAVED yet: click SAVE ADDRESSES (they are lost at restart otherwise).", ui.WARN)
 
     def _mo_save_addresses(self):
         typed = self._mo_typed()
         if not self.app._ask_supervisor_password("Save machine output addresses"):
             return
         reason = self.mo.set_addresses(typed)
-        self._mo_say(reason or "Addresses saved.", ui.BAD if reason else ui.GOOD)
+        self._mo_say(reason or "SAVED in machine_outputs.json (kept after a restart): " + ", ".join(f"{d} M{self.mo.address(d)}" for d in machine_outputs.DEVICES), ui.BAD if reason else ui.GOOD)
         self._mo_addresses_edited()
 
     def _mo_refresh(self):
