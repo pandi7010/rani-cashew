@@ -1,7 +1,7 @@
 """MACHINE card on the Home page: MANUAL / AUTO, 2 motors + 3 feeders on the REAL PLC (machine_outputs.py).
 
-It only WATCHES the grading state (`shared_state.phase`): in AUTO, START sends SYSTEM ON to the PLC (motors, then the feeders after 10 s and
-5 s steps) and STOP switches everything OFF. In MANUAL each device has its own ON / OFF latch button. It never changes the grading.
+It only WATCHES the grading state (`shared_state.phase`): in AUTO, START sends SYSTEM ON to the PLC (Motor 1, Motor 2 after 10 s, then the feeders) and STOP switches
+them OFF in reverse order (Feeder 3 first, Motor 1 last). In MANUAL each device has its own ON / OFF latch button. It never changes the grading.
 It works only while MACHINE OUTPUTS is switched ON (PLC diagnostics page): until then the coils are ejectors and nothing is written.
 Opens in MANUAL with nothing switched; a program that opens RUNNING never happens, so nothing starts by itself.
 """
@@ -109,11 +109,11 @@ class MachineCard(tk.Frame):
         self.after(POLL_MS, self._poll)
 
     def _auto(self, start):
-        """AUTO: START sends SYSTEM ON to the PLC, STOP switches all OFF (all at once: reverse order not decided yet)."""
+        """AUTO: START sends SYSTEM ON to the PLC, STOP switches them OFF in reverse order."""
         if not self.mo.enabled:
             self.note = "AUTO did nothing: MACHINE OUTPUTS is OFF (switch it ON on the PLC diagnostics page)."
             return
-        reason = self.mo.system_on() if start else self.mo.system_off()
+        reason = self.mo.system_on() if start else self.mo.system_stop()
         self.note = ("Could not start the machine: " + reason) if (reason and start) else ("Could not switch OFF: " + reason if reason else "")
         log.info("[MACHINE] AUTO %s %s", "SYSTEM ON" if start else "SYSTEM OFF", reason)
 
@@ -131,7 +131,7 @@ class MachineCard(tk.Frame):
             self.lbl_link.config(text="REAL PLC" if online else "PLC OFFLINE", fg=ui.GOOD if online else ui.BAD)
         self.btn_auto.set_kind("primary" if self.mode == ms.AUTO else "outline")
         self.btn_manual.set_kind("primary" if self.mode == ms.MANUAL else "outline")
-        mode_note = ("AUTO: START switches the motors ON, then the feeders after the delays; STOP switches all OFF." if self.mode == ms.AUTO
+        mode_note = ("AUTO: START switches the motors ON, then the feeders one by one; STOP switches them OFF in reverse order." if self.mode == ms.AUTO
                      else "MANUAL: switch each device with its button; START / STOP does not touch them.")
         seq_running, seq = m.sequence_status()
         status = seq if seq_running else self.note

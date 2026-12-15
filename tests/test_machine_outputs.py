@@ -89,14 +89,30 @@ class T(unittest.TestCase):
         self.m.set_enabled(True)
         self.plc.driver.writes.clear()
         self.m.system_on()
-        self.assertEqual([d for d in mo.DEVICES if self.m.on[d]], ["Motor 1", "Motor 2"])
-        for sec, expect in ((9.9, 2), (10.0, 3), (14.9, 3), (15.0, 4), (19.9, 4), (20.0, 5)):
+        self.assertEqual([d for d in mo.DEVICES if self.m.on[d]], ["Motor 1"])
+        for sec, expect in ((9.9, 1), (10.0, 2), (19.9, 2), (20.0, 3), (24.9, 3), (25.0, 4), (29.9, 4), (30.0, 5)):
             self.t[0] = sec
             self.m.step()
             self.assertEqual(sum(self.m.on.values()), expect, sec)
         self.m.system_off()
         self.assertFalse(any(self.m.on.values()))
         self.assertFalse(any(self.plc.driver.coils[a] for a in (117, 118, 119, 127, 128)))
+
+    def test_stop_is_reverse_order(self):
+        self.m.set_enabled(True)
+        for d in mo.DEVICES:
+            self.m.switch(d, True)
+        self.plc.driver.writes.clear()
+        self.assertEqual(self.m.system_stop(), "")
+        order = [d for d in mo.DEVICES if not self.m.on[d]]
+        self.assertEqual(order, ["Feeder 3"])
+        for sec, off in ((4.9, 1), (5.0, 2), (10.0, 3), (15.0, 4), (20.0, 5)):
+            self.t[0] = sec
+            self.m.step()
+            self.assertEqual(sum(not v for v in self.m.on.values()), off, sec)
+        offs = [a for a, s in self.plc.driver.writes if not s]
+        self.assertEqual(offs, [128, 127, 119, 118, 117])
+        self.assertEqual(self.m.sequence_status()[0], False)
 
     def test_system_off_cancels_sequence(self):
         self.m.set_enabled(True)

@@ -3,7 +3,7 @@
 import machine_sequence as ms
 card, mo = app.machine_card, app.machine_outputs
 card.mode_path = T / "machine_mode.json"          # never the owner's file
-mo.cfg["motor_to_feeder_s"], mo.cfg["feeder_gap_s"] = 1.0, 0.5          # short, only for this test
+mo.cfg["motor_gap_s"], mo.cfg["motor_to_feeder_s"], mo.cfg["feeder_gap_s"], mo.cfg["stop_gap_s"] = 1.0, 1.0, 0.5, 0.5          # short, only for this test
 app._switch_page("Home")
 pump(0.5)
 card._set_mode(ms.AUTO)
@@ -18,11 +18,13 @@ pump(0.5)
 print("  0.5 s after START:", [d for d in mo.on if mo.on[d]])
 pump(1.0)
 print("  1.5 s:", [d for d in mo.on if mo.on[d]])
-pump(1.5)
-print("  3 s:", [d for d in mo.on if mo.on[d]], "| coils:", {a: plc.coils.get(a) for a in (117, 118, 119, 127, 128)})
+pump(2.5)
+print("  4 s:", [d for d in mo.on if mo.on[d]], "| coils:", {a: plc.coils.get(a) for a in (117, 118, 119, 127, 128)})
 shot(app, "30_home_machine_real")
 app._on_start_stop()                              # STOP
-pump(0.8)
+pump(0.7)
+print("  0.7 s after STOP:", [d for d in mo.on if mo.on[d]])
+pump(2.5)
 print("  after STOP:", [d for d in mo.on if mo.on[d]], "| grading", app.shared_state.phase)
 card._set_mode(ms.MANUAL)
 card._toggle("Feeder 3")

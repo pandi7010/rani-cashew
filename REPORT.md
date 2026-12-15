@@ -4,6 +4,15 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-15 (49): MACHINE start / stop order changed
+
+START: Motor 1 now, Motor 2 after 10 s (`motor_gap_s`), Feeder 1 10 s after Motor 2 (`motor_to_feeder_s`), Feeder 2 and 3 each 5 s later.
+STOP (AUTO): reverse order Feeder 3, Feeder 2, Feeder 1, Motor 2, Motor 1, **5 s apart (`stop_gap_s`: my assumption, not given - tell me the value)**.
+ALL SWITCH OFF and SYSTEM OFF (diagnostics) stay "all at once". Pressing START during a stop (or STOP during a start) replaces the running sequence.
+Values are in `machine_outputs.json`. Tested: unit tests (333 OK) and the fake-PLC self-test (order and timing). Not tested: the real machine.
+
+---
+
 ## 2026-12-15 (48): Home page MACHINE card now drives the real PLC
 
 `machine_ui.py`: the simulation is gone (no fake devices, no "sim. fault"). AUTO: START sends SYSTEM ON (motors, Feeder 1 after 10 s, then +5 s each),

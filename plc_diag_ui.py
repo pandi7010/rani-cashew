@@ -190,8 +190,8 @@ class PlcDiagnostics(tk.Toplevel):
         self._mo_say(reason or f"{device} {'ON' if self.mo.on[device] else 'OFF'}.", ui.BAD if reason else ui.GOOD)
 
     def _mo_system_on(self):
-        if not messagebox.askyesno("SYSTEM ON", "Make sure nobody is at the motors and feeders.\n\nMotors start now, the feeders follow one by one "
-                                   f"({self.mo.cfg['motor_to_feeder_s']:g} s, then every {self.mo.cfg['feeder_gap_s']:g} s).\n\nStart?"):
+        if not messagebox.askyesno("SYSTEM ON", "Make sure nobody is at the motors and feeders.\n\nMotor 1 starts now, the rest follow one by one "
+                                   f"(Motor 2 after {self.mo.cfg['motor_gap_s']:g} s, Feeder 1 {self.mo.cfg['motor_to_feeder_s']:g} s later, then every {self.mo.cfg['feeder_gap_s']:g} s).\n\nStart?"):
             return
         reason = self.mo.system_on()
         self._mo_say(reason or "SYSTEM ON started.", ui.BAD if reason else ui.GOOD)

@@ -6,8 +6,9 @@ them and the image engine leaves them out of its frames (see `RelayOutput.reserv
 
   * A device switch is a LATCH: the coil is written ON and stays ON (written ON again every `keepalive_s`, like the vendor tool does
     for manual relays) until it is switched OFF.
-  * SYSTEM ON: Motor 1 + Motor 2 at once, then Feeder 1 after `motor_to_feeder_s` (10 s), Feeder 2 and Feeder 3 each `feeder_gap_s`
-    (5 s) after the one before. SYSTEM OFF: everything OFF at once. Both timings are values of the owner (`machine_outputs.json`).
+  * SYSTEM ON: Motor 1, Motor 2 `motor_gap_s` (10 s) later, Feeder 1 `motor_to_feeder_s` (10 s) after Motor 2, Feeder 2 and Feeder 3 each
+    `feeder_gap_s` (5 s) after the one before. SYSTEM STOP (the grading STOP): reverse order Feeder 3, 2, 1, Motor 2, Motor 1, `stop_gap_s`
+    apart. SYSTEM OFF / ALL SWITCH OFF: everything OFF at once. Timings are the owner's (`machine_outputs.json`).
   * Only this module writes these coils. Never the ejector path, never `innovance_plc.py` changes.
   * Every switch is logged in logs/manual_fire_*.csv.
 The assignment device -> M address below is a START value (owner has not confirmed it): edit it in the card or in machine_outputs.json.
@@ -24,7 +25,8 @@ log = logging.getLogger("machine")
 CONFIG_PATH = app_paths.BASE_DIR / "machine_outputs.json"
 DEVICES = ("Motor 1", "Motor 2", "Feeder 1", "Feeder 2", "Feeder 3")
 DEFAULT_ADDRESSES = {"Motor 1": 117, "Motor 2": 118, "Feeder 1": 119, "Feeder 2": 127, "Feeder 3": 128}     # START values, unconfirmed
-DEFAULT_CONFIG = {"enabled": False, "addresses": DEFAULT_ADDRESSES, "motor_to_feeder_s": 10.0, "feeder_gap_s": 5.0, "keepalive_s": 0.12}
+DEFAULT_CONFIG = {"enabled": False, "addresses": DEFAULT_ADDRESSES, "motor_gap_s": 10.0, "motor_to_feeder_s": 10.0, "feeder_gap_s": 5.0,
+                  "stop_gap_s": 5.0, "keepalive_s": 0.12}
 # Coils the owner named for this change-over (only these may ever be given to a device).
 ALLOWED_ADDRESSES = (117, 118, 119, 127, 128, 129)
 
@@ -33,7 +35,7 @@ def load_config(path=CONFIG_PATH):
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
     try:
         data = json.loads(open(path, encoding="utf-8").read())
-        for key in ("enabled", "motor_to_feeder_s", "feeder_gap_s", "keepalive_s"):
+        for key in ("enabled", "motor_gap_s", "motor_to_feeder_s", "feeder_gap_s", "stop_gap_s", "keepalive_s"):
             if key in data:
                 cfg[key] = data[key]
         cfg["addresses"].update({d: int(a) for d, a in data.get("addresses", {}).items() if d in DEVICES})
@@ -58,9 +60,17 @@ def address_problems(addresses):
 
 
 def schedule(cfg):
-    """[(seconds after SYSTEM ON, device)] in switching order."""
-    t_feed, gap = float(cfg["motor_to_feeder_s"]), float(cfg["feeder_gap_s"])
-    return [(0.0, "Motor 1"), (0.0, "Motor 2"), (t_feed, "Feeder 1"), (t_feed + gap, "Feeder 2"), (t_feed + 2 * gap, "Feeder 3")]
+    """[(seconds after START, device)]: Motor 1, Motor 2 `motor_gap_s` later, Feeder 1 `motor_to_feeder_s` after Motor 2, then `feeder_gap_s` each."""
+    m2 = float(cfg["motor_gap_s"])
+    f1 = m2 + float(cfg["motor_to_feeder_s"])
+    gap = float(cfg["feeder_gap_s"])
+    return [(0.0, "Motor 1"), (m2, "Motor 2"), (f1, "Feeder 1"), (f1 + gap, "Feeder 2"), (f1 + 2 * gap, "Feeder 3")]
+
+
+def stop_schedule(cfg):
+    """[(seconds after STOP, device)] in reverse order: Feeder 3 first, Motor 1 last, `stop_gap_s` between them."""
+    gap = float(cfg["stop_gap_s"])
+    return [(i * gap, device) for i, device in enumerate(reversed(DEVICES))]
 
 
 class MachineOutputs:
@@ -204,8 +214,21 @@ class MachineOutputs:
         with self._lock:
             now = self._clock()
             self._t0 = now
-            self._plan = [(now + after, device) for after, device in schedule(self.cfg)]
+            self._plan = [(now + after, device, True) for after, device in schedule(self.cfg)]
         self._log("MACHINE SYSTEM ON started", "", "SENT", "")
+        self.step()
+        return ""
+
+    def system_stop(self):
+        """STOP of the grading: switch OFF in reverse order (Feeder 3, 2, 1, Motor 2, Motor 1), `stop_gap_s` apart. Returns "" or the reason."""
+        if not self.enabled:
+            return "MACHINE OUTPUTS is switched off."
+        if not self._connected():
+            return "PLC not connected"
+        with self._lock:
+            now = self._clock()
+            self._plan = [(now + after, device, False) for after, device in stop_schedule(self.cfg)]
+        self._log("MACHINE SYSTEM STOP (reverse order) started", "", "SENT", "")
         self.step()
         return ""
 
@@ -236,7 +259,7 @@ class MachineOutputs:
         if not plan:
             return False, ""
         left = max(0.0, plan[0][0] - self._clock())
-        return True, f"SYSTEM ON: next {plan[0][1]} in {left:.0f} s"
+        return True, f"{'SYSTEM ON' if plan[0][2] else 'SYSTEM STOP'}: next {plan[0][1]} {'ON' if plan[0][2] else 'OFF'} in {left:.0f} s"
 
     # ------------------------------------------------------------------ cycle
     def step(self):
@@ -245,12 +268,14 @@ class MachineOutputs:
         due = []
         with self._lock:
             while self._plan and self._plan[0][0] <= now:
-                due.append(self._plan.pop(0)[1])
+                due.append(self._plan.pop(0)[1:])
             if not self._plan:
                 self._t0 = None
-        for device in due:
-            reason = self.switch(device, True, source="system on")
-            if reason:                                    # a failed step stops the sequence: later devices stay OFF
+        for device, want in due:
+            reason = self.switch(device, want, source="system on" if want else "system stop")
+            if reason and not want:                       # a failed OFF never stops the stop sequence: the others are still switched off
+                log.warning("[MACHINE] SYSTEM STOP: %s not switched OFF: %s", device, reason)
+            elif reason:                                  # a failed ON step stops the start sequence: later devices stay OFF
                 with self._lock:
                     self._plan = []
                 log.warning("[MACHINE] SYSTEM ON stopped at %s: %s", device, reason)
