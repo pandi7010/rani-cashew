@@ -14,6 +14,7 @@ import app_paths
 import ui_theme as ui
 from neuracontrol import collector as col
 from neuracontrol import configuration as cfg
+from neuracontrol import keyfile
 from neuracontrol.cloud_client import CloudClient
 from neuracontrol.offline_queue import OfflineQueue
 from neuracontrol.worker import Worker, GREEN, YELLOW, RED
@@ -99,6 +100,27 @@ class CloudController:
         if was:
             self._start()
         return ""
+
+    def load_key_file(self, path):
+        """Key file from the TCM Vision app -> saved settings. Returns "" or the problem. Reporting keeps its on / off state."""
+        try:
+            new = keyfile.apply(self.settings, path)
+        except keyfile.KeyFileError as exc:
+            return str(exc)
+        was = self.settings.enabled
+        if was:
+            self._stop()
+        self.settings = new
+        cfg.save(self.settings, self.settings_path)
+        if was:
+            self._start()
+        return ""
+
+    def target(self):
+        """Where the reports go, for the card."""
+        if not self.settings.url:
+            return "not set"
+        return ("TCM Vision (Supabase, direct)" if self.settings.uses_supabase() else "website") + "  " + self.settings.url
 
     def set_enabled(self, enabled):
         if enabled == self.settings.enabled:
@@ -192,12 +214,27 @@ def build_card(app, parent, net_card, net_field):
             return
         ctl.test_connection(lambda text, ok: say(text, ui.GOOD if ok else ui.BAD))
 
+    def load_file():
+        from tkinter import filedialog
+        path = filedialog.askopenfilename(parent=app, title="Machine key file from the TCM Vision app",
+                                          filetypes=[("Key file", "*.json"), ("All files", "*")], initialdir=str(Path.home()))
+        if not path:
+            return
+        if not app._ask_admin_password("Load NeuraControl key file"):
+            return
+        problem = ctl.load_key_file(path)
+        app.nc_url_var.set(ctl.settings.url)
+        app.nc_machine_var.set(ctl.settings.machine_id)
+        app.nc_key_var.set("")
+        say(problem or "Key file loaded and saved. Press TEST CONNECTION, then ENABLE.", ui.BAD if problem else ui.GOOD)
+
     def toggle():
         if not app._ask_admin_password("NeuraControl reporting"):
             return
         problem = ctl.set_enabled(not ctl.settings.enabled)
         say(problem or ("Reporting ENABLED." if ctl.settings.enabled else "Reporting DISABLED."), ui.BAD if problem else ui.GOOD)
 
+    ui.FlatButton(row, "LOAD KEY FILE", load_file, kind="primary", height=38, width=170).pack(side=tk.LEFT, padx=(0, 10))
     ui.FlatButton(row, "SAVE", save, kind="primary", height=38, width=120).pack(side=tk.LEFT)
     ui.FlatButton(row, "TEST CONNECTION", test, height=38, width=190).pack(side=tk.LEFT, padx=10)
     app.nc_toggle = ui.FlatButton(row, "ENABLE", toggle, kind="outline", height=38, width=140)
@@ -212,10 +249,10 @@ def refresh_card(app):
     app.nc_toggle.set_text("DISABLE" if ctl.settings.enabled else "ENABLE")
     app.nc_key_hint.config(text=("saved key: " + ctl.settings.masked_key()) if ctl.settings.api_key else "no key saved")
     if ctl.worker is None:
-        app.nc_detail.config(text="Reporting is OFF. Nothing is sent.")
+        app.nc_detail.config(text=f"Reporting is OFF. Nothing is sent.   target {ctl.target()}")
         return
     st = ctl.worker.status()
     fmt = lambda t: "never" if not t else time.strftime("%H:%M:%S", time.localtime(t))
     app.nc_detail.config(text=f"last upload {fmt(st['last_upload'])}   last heartbeat {fmt(st['last_heartbeat'])}   waiting records {st['pending']}"
-                              f"   set aside {st['rejected']}" + (f"\n{st['error']}" if st["error"] else ""),
+                              f"   set aside {st['rejected']}\ntarget {ctl.target()}" + (f"\n{st['error']}" if st["error"] else ""),
                          fg=ui.BAD if st["error"] else ui.MUTED)

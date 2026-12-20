@@ -29,12 +29,15 @@ class CollectorTests(unittest.TestCase):
             self.row(r)
         s = self.c.snapshot()
         self.assertEqual(s["counts"], {"good": 2, "undefined": 2, "rejected": 4})
-        self.assertEqual(s["grades"], {"W240": 2})
+        self.assertEqual(s["grades"], {"W240": 2, "UNDEFINED": 1, "LOST": 1, "REJECTION": 1, "DOUBLE KERNEL": 1, "UPW": 1, "TESTA": 1})
         p = col.telemetry_payload(s, "M1")
         self.assertEqual(p["total_detected"], p["good_count"] + p["undefined_count"] + p["rejected_count"])
         self.assertEqual(p["total_detected"], 8)
         self.assertIsNone(p["good_weight_kg"])
-        self.assertEqual(p["grade_categories"], {"W240": "good"})
+        self.assertEqual(p["grade_categories"], {"W240": "good", "UNDEFINED": "undefined", "LOST": "undefined", "REJECTION": "rejected",
+                                                 "DOUBLE KERNEL": "rejected", "UPW": "rejected", "TESTA": "rejected"})
+        for cat, key in (("good", "good_count"), ("undefined", "undefined_count"), ("rejected", "rejected_count")):
+            self.assertEqual(sum(n for g, n in p["grade_counts"].items() if p["grade_categories"][g] == cat), p[key])
 
     def test_grade_names_come_from_rows(self):
         self.row("GOOD", "SW210")

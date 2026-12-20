@@ -3,7 +3,9 @@
 Rows come from `CashewLog` (its writer thread calls `on_row`), time comes from `tick()` (called about once a second by the worker).
 Categories (owner, 2026-12-12): good = GOOD (PASS cashews are GOOD in the row); rejected = REJECTION, DOUBLE KERNEL and every defect
 class; undefined = UNDEFINED and LOST. MERGED / NOISE / BACKGROUND are not cashews. total = good + undefined + rejected, always.
-Grade names are taken from the rows (`grade` of a GOOD cashew), never written here. Weight is never measured: it is always None.
+Grade names are taken from the rows, never written here: `grade` of a GOOD cashew (size grade), and the `result` itself for
+everything else (REJECTION, DOUBLE KERNEL, OIL, UNDEFINED, LOST ...), so the app can show the defect and reject split too.
+Each category's names add up to its count, as the server checks. Weight is never measured: it is always None.
 Counts are per interval, so RESET COUNTERS in the program changes nothing here.
 """
 import threading
@@ -63,8 +65,10 @@ class Collector:
             self.last_cashew = self._clock()
             if category == GOOD:
                 grade = str(row.get("grade") or "").strip() or NO_GRADE
-                self.grades[grade] = self.grades.get(grade, 0) + 1
-                self.grade_categories[grade] = GOOD
+            else:
+                grade = str(row.get("result") or "").strip()[:60]
+            self.grades[grade] = self.grades.get(grade, 0) + 1
+            self.grade_categories[grade] = category
 
     def tick(self, phase_running, camera_ok, model_ok, fps=None):
         """About once a second: add the time since the last tick to the state the machine is in. Returns the state."""

@@ -4,6 +4,22 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-20 (55): NeuraControl reports straight to Supabase (TCM Vision app), defect split, PC health
+
+The TCM Vision Android app issues the machine keys and reads Supabase directly, so the grader can now report to Supabase without the website.
+- `neuracontrol/cloud_client.py`: when the settings have the Supabase public key (`anon_key`), heartbeat and telemetry go to
+  `<project>/rest/v1/rpc/nc_machine_heartbeat | nc_machine_telemetry` (SQL: `006_machine_connector.sql` in the TCM Vision repo). Same payloads,
+  same answers (201 stored, 409 already stored, 401 / 403 key, 400 set aside). Without `anon_key` it still talks to the website as before.
+- `neuracontrol/keyfile.py`, NETWORK card button **LOAD KEY FILE**, `tools/neuracontrol_import_key.py`: load the key file downloaded in the app
+  (machine ID, key, Supabase address and public key). Loading never switches reporting on.
+- `collector.py`: `grade_counts` now also has REJECTION, DOUBLE KERNEL, each defect class, UNDEFINED and LOST by name (before: only GOOD size grades),
+  so the app shows the defect split. Each category's names add up to its count.
+- `sysinfo.py`: heartbeat carries CPU %, memory %, CPU temperature and PC uptime (Linux /proc, /sys; null when unknown).
+Grading code, PLC and settings are not touched. Tests: connector tests 36 OK (fake server in both modes) and one run against a local copy of the
+database with the real functions. **Not tested:** the real Supabase project and the real machine.
+
+---
+
 ## 2026-12-15 (54): machine output addresses "lost" after a restart
 
 Reproduced in `tools/selftest_machine_addresses.py`: addresses TYPED in the card but not SAVED stayed in the boxes while the machine used the old saved ones, and

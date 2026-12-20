@@ -10,6 +10,7 @@ import threading
 import time
 
 from . import collector as col
+from .sysinfo import SysInfo
 
 log = logging.getLogger("neuracontrol")
 SAVE_OPEN_S = 5.0
@@ -33,6 +34,8 @@ class Worker:
         self._next_heartbeat = now
         self._next_save = now + SAVE_OPEN_S
         self._thread = None
+        self.sysinfo = SysInfo()
+        self.sysinfo.snapshot()                              # first CPU reading: the first heartbeat then has a real CPU %
         saved = queue.load_open()
         if saved:                                            # an interval that was open when the program ended: keep its counts
             collector.restore(saved)
@@ -89,6 +92,10 @@ class Worker:
         payload = {"machine_id": self.settings.machine_id, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self._wall())),
                    "operating_status": self.collector.status, "software_version": state.get("software_version", ""),
                    "ai_model_version": state.get("ai_model_version", ""), "fps": state.get("fps")}
+        try:
+            payload.update(self.sysinfo.snapshot())          # CPU %, memory %, temperature, PC uptime (None when unknown)
+        except Exception:
+            pass
         status, text = self.client.heartbeat(payload)
         self._note(status, text, heartbeat=True)
 

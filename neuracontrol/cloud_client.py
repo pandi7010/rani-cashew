@@ -2,6 +2,12 @@
 
 https only (the certificate is checked), redirects are NOT followed (a redirect would carry the key somewhere else), hard timeouts.
 The API key is only put in the Authorization header; it is never logged and never part of an error text.
+
+Two servers, same payloads and the same answers (status numbers) for the worker:
+- the website: POST <url>/api/v1/heartbeat | telemetry, header `Authorization: Bearer <api key>`;
+- Supabase (TCM Vision app, when `settings.anon_key` is set): POST <url>/rest/v1/rpc/nc_machine_heartbeat | nc_machine_telemetry with
+  the public key in `apikey` / `Authorization` and {"p_api_key": <api key>, "p_payload": <payload>} as the body. The function answers
+  HTTP 200 with {"status": 200 | 201 | 400 | 401 | 403 | 409, ...}; that inner status is returned, so 409 still means "already stored".
 """
 import json
 import logging
@@ -26,27 +32,51 @@ class CloudClient:
             handlers.append(urllib.request.HTTPSHandler(context=ssl.create_default_context()))
         self._opener = urllib.request.build_opener(*handlers)
 
-    def _post(self, path, payload):
-        url = self.settings.base_url() + path
+    def _post(self, path, payload, rpc=None):
+        settings = self.settings
+        if rpc and settings.uses_supabase():
+            url = settings.base_url() + "/rest/v1/rpc/" + rpc
+            body = json.dumps({"p_api_key": settings.api_key, "p_payload": payload}).encode("utf-8")
+            headers = {"Content-Type": "application/json", "apikey": settings.anon_key, "Authorization": "Bearer " + settings.anon_key,
+                       "User-Agent": "gsn-v21-grader"}
+        else:
+            url = settings.base_url() + path
+            body = json.dumps(payload).encode("utf-8")
+            headers = {"Content-Type": "application/json", "Authorization": "Bearer " + settings.api_key, "User-Agent": "gsn-v21-grader"}
+            rpc = None
         if not (url.startswith("https://") or (self.allow_http and url.startswith("http://"))):
             return None, "URL must be https"
-        body = json.dumps(payload).encode("utf-8")
-        request = urllib.request.Request(url, data=body, method="POST", headers={
-            "Content-Type": "application/json", "Authorization": "Bearer " + self.settings.api_key, "User-Agent": "gsn-v21-grader"})
+        request = urllib.request.Request(url, data=body, method="POST", headers=headers)
         try:
             with self._opener.open(request, timeout=self.timeout) as response:
-                return response.status, response.read(2000).decode("utf-8", "replace")
+                text = response.read(4000).decode("utf-8", "replace")
+                return (self._inner_status(response.status, text) if rpc else response.status), text
         except urllib.error.HTTPError as exc:                       # 4xx / 5xx (and refused redirects 3xx)
             try:
                 text = exc.read(2000).decode("utf-8", "replace")
             except Exception:
                 text = ""
+            if rpc and exc.code == 404:
+                text = "the Supabase functions are missing: run 006_machine_connector.sql. " + text
             return exc.code, text
         except Exception as exc:                                    # no network, DNS, timeout, certificate
-            return None, type(exc).__name__ + ": " + str(getattr(exc, "reason", exc))[:120].replace(self.settings.api_key, "***")
+            msg = type(exc).__name__ + ": " + str(getattr(exc, "reason", exc))[:120]
+            for secret in (settings.api_key, settings.anon_key):
+                if secret:
+                    msg = msg.replace(secret, "***")
+            return None, msg
+
+    @staticmethod
+    def _inner_status(http_status, text):
+        """Supabase function answer -> the status inside it (an answer without one is a server problem: 502)."""
+        try:
+            inner = json.loads(text).get("status")
+            return int(inner) if inner is not None else 502
+        except (ValueError, AttributeError, TypeError):
+            return 502
 
     def heartbeat(self, payload):
-        return self._post("/api/v1/heartbeat", payload)
+        return self._post("/api/v1/heartbeat", payload, rpc="nc_machine_heartbeat")
 
     def telemetry(self, payload):
-        return self._post("/api/v1/telemetry", payload)
+        return self._post("/api/v1/telemetry", payload, rpc="nc_machine_telemetry")
