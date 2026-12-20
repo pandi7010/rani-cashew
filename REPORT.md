@@ -4,6 +4,19 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-20 (56): Start / Stop from the TCM Vision app (safety lock)
+
+Owner's choice: STOP from the app always works; START from the app only with **REMOTE START: ON** (NETWORK card, admin password, off by default).
+`neuracontrol/remote.py` asks Supabase every 3 s for a waiting command (`007_remote_start_stop.sql`), the grader carries it out through its own
+START / STOP handler (`_on_start_stop`, source "TCM Vision app (<who>)") and answers done / refused / cancelled with the reason.
+A remote START first shows a red **10 s countdown** window with a beep every second and a big **CANCEL** (no password). It is refused when the
+program is not STOPPED / ready, the ejector check or a training is running, or Vision Setup is incomplete. A Stop during the countdown, or
+switching REMOTE START off, cancels it. Commands older than 60 s are never carried out. Supabase refuses commands for an offline machine and a
+Start while the switch is off. Tests: 52 connector tests OK (7 of them with a real Tk window on a virtual display and a fake grader).
+**Not tested:** the real machine (valves, PLC), the real Supabase project.
+
+---
+
 ## 2026-12-20 (55): NeuraControl reports straight to Supabase (TCM Vision app), defect split, PC health
 
 The TCM Vision Android app issues the machine keys and reads Supabase directly, so the grader can now report to Supabase without the website.

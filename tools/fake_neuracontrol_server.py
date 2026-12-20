@@ -11,7 +11,8 @@ class FakeServer:
         """anon set = behave like Supabase with 006_machine_connector.sql: /rest/v1/rpc/nc_machine_*, answer 200 + inner status."""
         self.key, self.machine, self.anon = key, machine, anon
         self.telemetry, self.heartbeats, self.event_ids = [], [], set()
-        self.down, self.force_status, self.drop_answer = False, None, 0     # drop_answer: store the record but answer 500 N times
+        self.down, self.force_status, self.drop_answer = False, None, 0
+        self.commands, self.acks = [], []           # waiting remote commands (dicts) and the machine's answers     # drop_answer: store the record but answer 500 N times
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -48,11 +49,20 @@ class FakeServer:
                 if self.headers.get("apikey") != outer.anon or self.headers.get("Authorization") != "Bearer " + outer.anon:
                     return self._send(401, {"message": "Invalid API key"})          # PostgREST: wrong public key
                 name = self.path.rsplit("/", 1)[-1]
-                if not self.path.startswith("/rest/v1/rpc/") or name not in ("nc_machine_heartbeat", "nc_machine_telemetry"):
+                if not self.path.startswith("/rest/v1/rpc/") or name not in (
+                        "nc_machine_heartbeat", "nc_machine_telemetry", "nc_machine_poll_commands", "nc_machine_ack_command"):
                     return self._send(404, {"message": "function not found"})
                 key, payload = body.get("p_api_key"), body.get("p_payload") or {}
                 if key != outer.key:
                     return self._send(200, {"ok": False, "status": 401})
+                if name == "nc_machine_poll_commands":
+                    if body.get("p_machine_id") != outer.machine:
+                        return self._send(200, {"ok": False, "status": 403})
+                    out, outer.commands = outer.commands[:1], outer.commands[1:]
+                    return self._send(200, {"ok": True, "status": 200, "commands": out})
+                if name == "nc_machine_ack_command":
+                    outer.acks.append((body.get("p_command_id"), body.get("p_status"), body.get("p_message")))
+                    return self._send(200, {"ok": True, "status": 200})
                 if payload.get("machine_id") != outer.machine:
                     return self._send(200, {"ok": False, "status": 403})
                 if outer.force_status:

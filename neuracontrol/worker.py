@@ -92,6 +92,8 @@ class Worker:
         payload = {"machine_id": self.settings.machine_id, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self._wall())),
                    "operating_status": self.collector.status, "software_version": state.get("software_version", ""),
                    "ai_model_version": state.get("ai_model_version", ""), "fps": state.get("fps")}
+        if isinstance(state.get("metadata"), dict):
+            payload["metadata"] = state["metadata"]           # remote_control / remote_start_enabled / phase for the app
         try:
             payload.update(self.sysinfo.snapshot())          # CPU %, memory %, temperature, PC uptime (None when unknown)
         except Exception:

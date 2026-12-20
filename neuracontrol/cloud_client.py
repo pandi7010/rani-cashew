@@ -75,6 +75,41 @@ class CloudClient:
         except (ValueError, AttributeError, TypeError):
             return 502
 
+    # ------------------------------------------------------------------ remote Start / Stop (Supabase only)
+    def _rpc(self, name, body):
+        settings = self.settings
+        if not settings.uses_supabase():
+            return None, "remote commands need direct Supabase reporting"
+        url = settings.base_url() + "/rest/v1/rpc/" + name
+        if not (url.startswith("https://") or (self.allow_http and url.startswith("http://"))):
+            return None, "URL must be https"
+        request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST", headers={
+            "Content-Type": "application/json", "apikey": settings.anon_key, "Authorization": "Bearer " + settings.anon_key,
+            "User-Agent": "gsn-v21-grader"})
+        try:
+            with self._opener.open(request, timeout=self.timeout) as response:
+                text = response.read(8000).decode("utf-8", "replace")
+                return self._inner_status(response.status, text), text
+        except urllib.error.HTTPError as exc:
+            return exc.code, ""
+        except Exception as exc:
+            return None, type(exc).__name__
+
+    def poll_commands(self):
+        """(status, text, [command dicts]). An empty list when nothing waits or on any error."""
+        status, text = self._rpc("nc_machine_poll_commands", {"p_api_key": self.settings.api_key, "p_machine_id": self.settings.machine_id})
+        commands = []
+        if status == 200:
+            try:
+                commands = [c for c in json.loads(text).get("commands", []) if isinstance(c, dict)]
+            except (ValueError, AttributeError):
+                commands = []
+        return status, ("" if status == 200 else text), commands
+
+    def ack_command(self, command_id, status, message=""):
+        return self._rpc("nc_machine_ack_command", {"p_api_key": self.settings.api_key, "p_command_id": command_id,
+                                                    "p_status": status, "p_message": str(message or "")[:300]})
+
     def heartbeat(self, payload):
         return self._post("/api/v1/heartbeat", payload, rpc="nc_machine_heartbeat")
 

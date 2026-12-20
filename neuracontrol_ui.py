@@ -15,6 +15,7 @@ import ui_theme as ui
 from neuracontrol import collector as col
 from neuracontrol import configuration as cfg
 from neuracontrol import keyfile
+from neuracontrol import remote as rc
 from neuracontrol.cloud_client import CloudClient
 from neuracontrol.offline_queue import OfflineQueue
 from neuracontrol.worker import Worker, GREEN, YELLOW, RED
@@ -38,6 +39,8 @@ class CloudController:
         self.settings = cfg.load(self.settings_path)
         self.version = software_version()
         self.worker = self.queue = self.collector = None
+        self.remote = None
+        self._countdown = None
         self.last_test = ""
         if self.settings.enabled:
             if self.settings.problems():
@@ -61,8 +64,14 @@ class CloudController:
             cnn = Path(app._active_cnn_path()).name
         except Exception:
             cnn = ""
+        try:
+            phase = str(app.shared_state.get_processing_state()["phase"])
+        except Exception:
+            phase = ""
         return {"running": app.shared_state.phase == "RUNNING", "camera_ok": bool(cam.is_connected), "model_ok": model_ok, "fps": fps,
-                "software_version": self.version, "ai_model_version": cnn}
+                "software_version": self.version, "ai_model_version": cnn,
+                "metadata": {"remote_control": self.settings.uses_supabase(), "remote_start_enabled": bool(self.settings.remote_start_allowed),
+                             "phase": phase}}
 
     # ------------------------------------------------------------------ switch on / off
     def _start(self):
@@ -71,9 +80,14 @@ class CloudController:
         self.collector = col.Collector(idle_after_s=self.settings.idle_after_s)
         self.app.processing_thread.cashew_log.listeners.append(self.collector.on_row)
         self.worker = Worker(self.settings, self.collector, self.queue, CloudClient(self.settings), self.provider)
+        if self.settings.uses_supabase():
+            self.remote = rc.RemoteControl(CloudClient(self.settings), self._remote_command)
         log.info("[NEURACONTROL] reporting started: %s machine %s", self.settings.url, self.settings.machine_id)
 
     def _stop(self):
+        if self.remote is not None:
+            self.remote.stop()
+            self.remote = None
         if self.worker is not None:
             self.worker.stop()
         try:
@@ -115,6 +129,73 @@ class CloudController:
         if was:
             self._start()
         return ""
+
+    def set_remote_start(self, allowed):
+        """REMOTE START switch (the admin password is asked by the card). Off also cancels a countdown that is running."""
+        self.settings.remote_start_allowed = bool(allowed)
+        cfg.save(self.settings, self.settings_path)
+        if not allowed and self._countdown is not None:
+            self._countdown.cancel("REMOTE START was switched off at the machine.")
+        log.warning("[NEURACONTROL] remote start %s", "ALLOWED" if allowed else "OFF")
+
+    # ------------------------------------------------------------------ remote Start / Stop (runs on the UI thread)
+    def _remote_command(self, cmd, finish):
+        """Called in the remote thread: everything else happens on the UI thread."""
+        self.app.after(0, lambda: self._remote_on_ui(cmd, finish))
+
+    def _phase(self):
+        return str(self.app.shared_state.get_processing_state()["phase"])
+
+    def _start_problem(self):
+        app = self.app
+        try:
+            st = app.shared_state.get_processing_state()
+            roi_ok = bool(st["roi1"] and st["roi2"] and st["line_pos"] is not None and st.get("line_pos2") is not None)
+        except Exception:
+            roi_ok = False
+        try:
+            ej_busy = bool(app.ejector_check.busy())
+        except Exception:
+            ej_busy = False
+        return rc.start_problem(self._phase(), self.settings.remote_start_allowed, ej_busy, bool(getattr(app, "is_training", False)), roi_ok)
+
+    def _remote_on_ui(self, cmd, finish):
+        who = str(cmd.get("requested_by") or "the app")[:80]
+        if cmd.get("command") == rc.STOP:
+            if self._countdown is not None:
+                self._countdown.cancel("Stop arrived from the app.")
+            if self._phase() == "RUNNING":
+                self.app._on_start_stop(source=f"TCM Vision app ({who})")
+            ok = self._phase() != "RUNNING"
+            finish(rc.DONE if ok else rc.REFUSED, "Stopped." if ok else "The program did not stop.")
+            return
+        problem = self._start_problem()
+        if problem:
+            finish(rc.REFUSED, problem)
+            return
+        if self._phase() == "RUNNING":
+            finish(rc.DONE, "Already running.")
+            return
+        if self._countdown is not None:
+            finish(rc.REFUSED, "A remote start countdown is already running.")
+            return
+
+        def go():
+            self._countdown = None
+            problem = self._start_problem()
+            if problem:
+                finish(rc.REFUSED, problem)
+                return
+            if self._phase() != "RUNNING":
+                self.app._on_start_stop(source=f"TCM Vision app ({who})")
+            ok = self._phase() == "RUNNING"
+            finish(rc.DONE if ok else rc.REFUSED, f"Started after the {rc.COUNTDOWN_S} s countdown." if ok else "The program did not start.")
+
+        def cancelled(reason):
+            self._countdown = None
+            finish(rc.CANCELLED, reason)
+
+        self._countdown = StartCountdown(self.app, who, rc.COUNTDOWN_S, go, cancelled)
 
     def target(self):
         """Where the reports go, for the card."""
@@ -170,6 +251,64 @@ class CloudController:
             return "OFF", ui.MUTED
         st = self.worker.status()
         return {GREEN: ("ONLINE", ui.GOOD), YELLOW: ("SYNCING", ui.WARN), RED: ("FAILED", ui.BAD)}.get(st["state"], ("OFF", ui.MUTED))
+
+
+class StartCountdown:
+    """Full-width warning at the machine before a remote START: big countdown, a beep each second, CANCEL (no password)."""
+
+    def __init__(self, app, who, seconds, on_start, on_cancel):
+        self.app, self.left, self.on_start, self.on_cancel, self._done = app, int(seconds), on_start, on_cancel, False
+        F = ui.FONT
+        self.win = tk.Toplevel(app, bg=ui.BAD)
+        self.win.title("REMOTE START")
+        self.win.attributes("-topmost", True)
+        self.win.protocol("WM_DELETE_WINDOW", lambda: self.cancel("Cancelled at the machine."))
+        w, h = 760, 380
+        x = app.winfo_rootx() + max(0, (app.winfo_width() - w) // 2)
+        y = app.winfo_rooty() + max(0, (app.winfo_height() - h) // 3)
+        self.win.geometry(f"{w}x{h}+{x}+{y}")
+        tk.Label(self.win, text="REMOTE START FROM THE APP", font=(F, ui.F_HEAD, "bold"), fg="white", bg=ui.BAD).pack(pady=(26, 4))
+        tk.Label(self.win, text=f"requested by {who}.  Keep clear of the nozzles: the ejectors will fire.",
+                 font=(F, ui.F_BODY), fg="white", bg=ui.BAD).pack()
+        self.count = tk.Label(self.win, text=str(self.left), font=(F, -110, "bold"), fg="white", bg=ui.BAD)
+        self.count.pack(pady=4)
+        btn = tk.Button(self.win, text="CANCEL", font=(F, ui.F_HEAD, "bold"), fg=ui.BAD, bg="white", activebackground="#FFE5E5",
+                        relief="flat", padx=60, pady=12, cursor="hand2", command=lambda: self.cancel("Cancelled at the machine."))
+        btn.pack(pady=(0, 20))
+        self.win.lift()
+        btn.focus_set()
+        log.warning("[NEURACONTROL] remote START countdown (%d s) requested by %s", self.left, who)
+        self._tick()
+
+    def _tick(self):
+        if self._done:
+            return
+        if self.left <= 0:
+            self._done = True
+            self._close()
+            self.on_start()
+            return
+        self.count.config(text=str(self.left))
+        try:
+            self.app.bell()
+        except Exception:
+            pass
+        self.left -= 1
+        self.app.after(1000, self._tick)
+
+    def cancel(self, reason):
+        if self._done:
+            return
+        self._done = True
+        self._close()
+        log.warning("[NEURACONTROL] remote START cancelled: %s", reason)
+        self.on_cancel(reason)
+
+    def _close(self):
+        try:
+            self.win.destroy()
+        except Exception:
+            pass
 
 
 def build_card(app, parent, net_card, net_field):
@@ -240,6 +379,20 @@ def build_card(app, parent, net_card, net_field):
     app.nc_toggle = ui.FlatButton(row, "ENABLE", toggle, kind="outline", height=38, width=140)
     app.nc_toggle.pack(side=tk.LEFT)
 
+    def remote_toggle():
+        turning_on = not ctl.settings.remote_start_allowed
+        if turning_on and not ctl.settings.uses_supabase():
+            say("Remote start needs the TCM Vision key file (LOAD KEY FILE).", ui.BAD)
+            return
+        if not app._ask_admin_password("Remote START from the app " + ("ON" if turning_on else "OFF")):
+            return
+        ctl.set_remote_start(turning_on)
+        say("REMOTE START is ON: the app can start the machine after a 10 s countdown here (CANCEL stops it)." if turning_on
+            else "REMOTE START is OFF: the app can only STOP the machine.", ui.WARN if turning_on else ui.GOOD)
+
+    app.nc_remote = ui.FlatButton(row, "REMOTE START: OFF", remote_toggle, kind="danger", height=38, width=220)
+    app.nc_remote.pack(side=tk.LEFT, padx=10)
+
 
 def refresh_card(app):
     """Called with the other status refreshes: the card's lamp text and counters."""
@@ -247,6 +400,8 @@ def refresh_card(app):
     if not hasattr(app, "nc_status"):
         return
     app.nc_toggle.set_text("DISABLE" if ctl.settings.enabled else "ENABLE")
+    if hasattr(app, "nc_remote"):
+        app.nc_remote.set_text("REMOTE START: ON" if ctl.settings.remote_start_allowed else "REMOTE START: OFF")
     app.nc_key_hint.config(text=("saved key: " + ctl.settings.masked_key()) if ctl.settings.api_key else "no key saved")
     if ctl.worker is None:
         app.nc_detail.config(text=f"Reporting is OFF. Nothing is sent.   target {ctl.target()}")
@@ -254,5 +409,16 @@ def refresh_card(app):
     st = ctl.worker.status()
     fmt = lambda t: "never" if not t else time.strftime("%H:%M:%S", time.localtime(t))
     app.nc_detail.config(text=f"last upload {fmt(st['last_upload'])}   last heartbeat {fmt(st['last_heartbeat'])}   waiting records {st['pending']}"
-                              f"   set aside {st['rejected']}\ntarget {ctl.target()}" + (f"\n{st['error']}" if st["error"] else ""),
+                              f"   set aside {st['rejected']}\ntarget {ctl.target()}" + remote_line(ctl) + (f"\n{st['error']}" if st["error"] else ""),
                          fg=ui.BAD if st["error"] else ui.MUTED)
+
+
+def remote_line(ctl):
+    """Card text about remote Start / Stop."""
+    if ctl.remote is None:
+        return ""
+    text = "   app control: STOP always, START " + ("ON (10 s countdown)" if ctl.settings.remote_start_allowed else "OFF")
+    last = ctl.remote.last_command
+    if last:
+        text += f"   last: {last[0].upper()} {last[1]} {time.strftime('%H:%M:%S', time.localtime(last[3]))}"
+    return text

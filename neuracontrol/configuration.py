@@ -20,6 +20,7 @@ class Settings:
     # Public (anon) key of the Supabase project. Set = report straight to Supabase (TCM Vision app, 006_machine_connector.sql);
     # empty = report to the website's /api/v1. It is the same public key the app carries, not a secret, but it is not shown either.
     anon_key: str = field(default="", repr=False)
+    remote_start_allowed: bool = False   # START from the app (10 s countdown at the machine). STOP from the app always works.
     factory_name: str = ""
     machine_name: str = ""
 
