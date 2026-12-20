@@ -4,6 +4,17 @@ New entries are in English. Older entries below are in Tamil.
 
 ---
 
+## 2026-12-20 (57): disk space and picture counts per grade for the TCM Vision app
+
+`neuracontrol/storage.py`: every heartbeat now carries the free disk space (`disk_free_gb`, `disk_total_gb`, `disk_min_free_gb` = alarms.MIN_FREE_GB);
+every 10 min an own thread counts the pictures (only counts file names, nothing is opened or deleted): `detects/<grade>/` (every fired cashew),
+`programs/<name>/dataset/<class>/`, `testset/<class>/`, `inbox/` (total) and `captures/<kind>/`, and sends them (`nc_machine_storage`,
+`008_disk_and_images.sql`). Supabase turns the free space into ok / low (< limit + 10 GB) / critical (< limit) and the app shows a phone
+notification. Tests: 4 new (fake folders, fake server). **Not tested:** the real machine's folder sizes (a very large tree makes one count take longer;
+it runs in its own thread).
+
+---
+
 ## 2026-12-20 (56): Start / Stop from the TCM Vision app (safety lock)
 
 Owner's choice: STOP from the app always works; START from the app only with **REMOTE START: ON** (NETWORK card, admin password, off by default).

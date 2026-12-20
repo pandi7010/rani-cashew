@@ -110,6 +110,10 @@ class CloudClient:
         return self._rpc("nc_machine_ack_command", {"p_api_key": self.settings.api_key, "p_command_id": command_id,
                                                     "p_status": status, "p_message": str(message or "")[:300]})
 
+    def storage(self, payload):
+        """Disk space and picture counts (Supabase only): (status, text)."""
+        return self._rpc("nc_machine_storage", {"p_api_key": self.settings.api_key, "p_payload": payload})
+
     def heartbeat(self, payload):
         return self._post("/api/v1/heartbeat", payload, rpc="nc_machine_heartbeat")
 

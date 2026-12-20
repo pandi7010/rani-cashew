@@ -16,6 +16,7 @@ from neuracontrol import collector as col
 from neuracontrol import configuration as cfg
 from neuracontrol import keyfile
 from neuracontrol import remote as rc
+from neuracontrol import storage as stor
 from neuracontrol.cloud_client import CloudClient
 from neuracontrol.offline_queue import OfflineQueue
 from neuracontrol.worker import Worker, GREEN, YELLOW, RED
@@ -71,7 +72,32 @@ class CloudController:
         return {"running": app.shared_state.phase == "RUNNING", "camera_ok": bool(cam.is_connected), "model_ok": model_ok, "fps": fps,
                 "software_version": self.version, "ai_model_version": cnn,
                 "metadata": {"remote_control": self.settings.uses_supabase(), "remote_start_enabled": bool(self.settings.remote_start_allowed),
-                             "phase": phase}}
+                             "phase": phase, **self._disk_flags()}}
+
+    def _disk_flags(self):
+        d = stor.disk(app_paths.BASE_DIR, self._min_free_gb())
+        return {"disk_free_gb": d.get("free_gb"), "disk_total_gb": d.get("total_gb"), "disk_min_free_gb": d.get("min_free_gb")} if d else {}
+
+    @staticmethod
+    def _min_free_gb():
+        try:
+            import alarms
+            return float(alarms.MIN_FREE_GB)
+        except Exception:
+            return 20.0
+
+    def _storage_loop(self, stop_event, client):
+        """Own thread: count pictures per grade every 10 min and send it (Supabase only)."""
+        while not stop_event.is_set():
+            try:
+                payload = stor.scan(app_paths.BASE_DIR, app_paths.PROGRAM_DIR, self._min_free_gb())
+                payload["machine_id"] = self.settings.machine_id
+                status, _text = client.storage(payload)
+                if status != 200:
+                    log.info("[NEURACONTROL] storage report not accepted (%s)", status)
+            except Exception:
+                log.exception("Storage report failed")
+            stop_event.wait(stor.SCAN_EVERY_S)
 
     # ------------------------------------------------------------------ switch on / off
     def _start(self):
@@ -82,9 +108,15 @@ class CloudController:
         self.worker = Worker(self.settings, self.collector, self.queue, CloudClient(self.settings), self.provider)
         if self.settings.uses_supabase():
             self.remote = rc.RemoteControl(CloudClient(self.settings), self._remote_command)
+            self._storage_stop = threading.Event()
+            threading.Thread(target=self._storage_loop, args=(self._storage_stop, CloudClient(self.settings)), daemon=True,
+                             name="NeuraControlStorage").start()
         log.info("[NEURACONTROL] reporting started: %s machine %s", self.settings.url, self.settings.machine_id)
 
     def _stop(self):
+        if getattr(self, "_storage_stop", None) is not None:
+            self._storage_stop.set()
+            self._storage_stop = None
         if self.remote is not None:
             self.remote.stop()
             self.remote = None
