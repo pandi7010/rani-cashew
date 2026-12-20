@@ -6,12 +6,13 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
     import tkinter as tk
-    _root = tk.Tk()
-    _root.withdraw()
+    _probe = tk.Tk()               # only to see whether a display exists; closed at once so other Tk tests are not disturbed
+    _probe.destroy()
+    HAVE_TK = True
 except Exception:                      # no tkinter or no display
-    _root = None
+    HAVE_TK = False
 
-if _root is not None:
+if HAVE_TK:
     import neuracontrol_ui as ncui
     from neuracontrol import configuration as cfg
     from neuracontrol import remote as rc
@@ -31,10 +32,19 @@ class FakeEjector:
         return False
 
 
-@unittest.skipIf(_root is None, "needs tkinter and a display")
+@unittest.skipIf(not HAVE_TK, "needs tkinter and a display")
 class RemoteUi(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._root = tk.Tk()
+        cls._root.withdraw()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._root.destroy()
+
     def setUp(self):
-        self.app = _root
+        self.app = self._root
         self.app.shared_state = FakeState()
         self.app.ejector_check = FakeEjector()
         self.app.is_training = False
