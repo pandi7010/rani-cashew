@@ -1,0 +1,15 @@
+{
+  "enabled": true,
+  "addresses": {
+    "Motor 1": 117,
+    "Motor 2": 118,
+    "Feeder 1": 137,
+    "Feeder 2": 138,
+    "Feeder 3": 139
+  },
+  "motor_gap_s": 10.0,
+  "motor_to_feeder_s": 10.0,
+  "feeder_gap_s": 5.0,
+  "stop_gap_s": 5.0,
+  "keepalive_s": 0.12
+}
